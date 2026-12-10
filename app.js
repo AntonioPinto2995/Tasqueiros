@@ -43,7 +43,7 @@ const TABS = [
 ];
 
 // ---------- estado ----------
-const S = { session: null, profile: null, tab: 'jantares', members: [], map: null };
+const S = { session: null, profile: null, tab: 'jantares', members: [], roster: [], map: null };
 const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1] ?? null;
 
 async function loadProfile() {
@@ -55,6 +55,11 @@ async function loadMembers() {
   const { data } = await sb.from('profiles').select('id, username, is_admin').order('username');
   S.members = data ?? [];
 }
+async function loadRoster() {
+  const { data } = await sb.from('members').select('id, name, user_id').order('name');
+  S.roster = data ?? [];
+}
+const myMember = () => S.roster.find(m => m.user_id === S.profile?.id);
 const nameOf = id => S.members.find(m => m.id === id)?.username ?? 'Alguém';
 
 // ---------- entrada ----------
@@ -144,19 +149,19 @@ async function viewDinners() {
   main.innerHTML = '<p class="empty">A carregar…</p>';
   const [d, a] = await Promise.all([
     sb.from('dinners').select('*').order('dinner_date', { ascending: false }),
-    sb.from('attendance').select('dinner_id, user_id'),
-    loadMembers(),
+    sb.from('attendance').select('dinner_id, member_id'),
+    loadRoster(),
   ]);
   const dinners = d.data ?? [];
   let att = a.data ?? [];
-  const here = (did, uid) => att.some(x => x.dinner_id === did && x.user_id === uid);
+  const here = (did, mid) => att.some(x => x.dinner_id === did && x.member_id === mid);
 
   const draw = () => {
     const past = dinners.filter(x => x.dinner_date <= todayIso()).length;
-    const rank = S.members.map(m => ({ m, n: att.filter(x => x.user_id === m.id).length })).sort((x, y) => y.n - x.n);
+    const rank = S.roster.map(m => ({ m, n: att.filter(x => x.member_id === m.id).length })).sort((x, y) => y.n - x.n || x.m.name.localeCompare(y.m.name));
     let html = '';
-    if (rank.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças</h2>${rank.map(({ m, n }) =>
-      `<div class="rank-row"><span>${esc(m.username)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')}</div>`;
+    if (rank.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${rank.map(({ m, n }) =>
+      `<div class="rank-row"><span>${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')}</div>`;
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
     let year = '';
     for (const x of dinners) {
@@ -168,24 +173,27 @@ async function viewDinners() {
         <h2>${esc(x.restaurant)}</h2>
         ${x.city ? `<div class="small">${esc(x.city)}${x.lat == null ? ' · sem localização no mapa' : ''}</div>` : ''}
         ${x.notes ? `<p style="margin:6px 0 0">${esc(x.notes)}</p>` : ''}
-        <div class="chips">${S.members.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${esc(m.username)}</button>`).join('')}</div>
+        <div class="small" style="margin-top:8px">${att.filter(a => a.dinner_id === x.id).length} presentes</div>
+        <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${esc(m.name)}</button>`).join('')}</div>
         ${canEdit ? `<button class="link" data-edit="${x.id}" style="margin-top:6px;padding-left:0">Editar</button>` : ''}
       </div>`;
     }
     main.innerHTML = html + '<button class="btn fab" id="add">+ Novo jantar</button>';
-    main.querySelectorAll('.chip').forEach(b => b.onclick = () => toggle(+b.dataset.d, b.dataset.u));
+    main.querySelectorAll('.chip').forEach(b => b.onclick = () => toggle(+b.dataset.d, +b.dataset.u));
     main.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => dinnerForm(dinners.find(x => x.id === +b.dataset.edit)));
     document.getElementById('add').onclick = () => dinnerForm(null);
   };
 
-  const toggle = async (did, uid) => {
-    if (uid !== S.profile.id && !S.profile.is_admin) return toast('Só podes marcar a tua presença. Um admin pode marcar os outros.');
-    const on = here(did, uid);
-    att = on ? att.filter(x => !(x.dinner_id === did && x.user_id === uid)) : [...att, { dinner_id: did, user_id: uid }];
+  const toggle = async (did, mid) => {
+    if (myMember()?.id !== mid && !S.profile.is_admin) {
+      return toast(myMember() ? 'Só podes marcar a tua presença. Um admin pode marcar os outros.' : 'A tua conta ainda não está ligada a um membro. Pede a um admin.');
+    }
+    const on = here(did, mid);
+    att = on ? att.filter(x => !(x.dinner_id === did && x.member_id === mid)) : [...att, { dinner_id: did, member_id: mid }];
     draw();
     const { error } = on
-      ? await sb.from('attendance').delete().eq('dinner_id', did).eq('user_id', uid)
-      : await sb.from('attendance').insert({ dinner_id: did, user_id: uid });
+      ? await sb.from('attendance').delete().eq('dinner_id', did).eq('member_id', mid)
+      : await sb.from('attendance').insert({ dinner_id: did, member_id: mid });
     if (error) { toast(errMsg(error)); viewDinners(); }
   };
   draw();
@@ -353,7 +361,7 @@ async function viewMap() {
 // ---------- grupo e admin ----------
 async function viewGroup() {
   const main = $main();
-  await Promise.all([loadMembers(), loadProfile()]);
+  await Promise.all([loadMembers(), loadProfile(), loadRoster()]);
   const admin = S.profile.is_admin;
   let invites = [];
   if (admin) {
@@ -373,7 +381,19 @@ async function viewGroup() {
       ${invites.map(i => `<div class="invite"><span class="small">Ativo até ${new Date(i.expires_at).toLocaleDateString('pt-PT')} · ${i.invite_uses.length} ${i.invite_uses.length === 1 ? 'pessoa entrou' : 'pessoas entraram'}</span>
         <button class="link" data-share="${i.token}">Partilhar</button><button class="link red" data-revoke="${i.token}">Cancelar</button></div>`).join('')}
     </div>` : ''}
-    <div class="card"><h2 style="margin-bottom:8px">Tasqueiros (${S.members.length})</h2>
+    <div class="card"><h2 style="margin-bottom:4px">Membros do grupo (${S.roster.length})</h2>
+      <p class="small" style="margin:0 0 8px">${admin ? 'As presenças contam por membro. Liga cada conta ao seu membro para essa pessoa poder marcar a própria presença.' : 'As presenças contam por membro.'}</p>
+      ${S.roster.map(m => {
+        const acc = S.members.find(p => p.id === m.user_id);
+        const free = S.members.filter(p => p.id === m.user_id || !S.roster.some(r => r.user_id === p.id));
+        return `<div class="member"><div>${esc(m.name)}<div class="small">${acc ? 'Conta: ' + esc(acc.username) : 'Sem conta ligada'}</div></div>
+          ${admin ? `<div style="display:flex;gap:4px;align-items:center"><select data-link="${m.id}" aria-label="Conta de ${esc(m.name)}" style="max-width:130px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:15px">
+            <option value="">Sem conta</option>${free.map(p => `<option value="${p.id}" ${p.id === m.user_id ? 'selected' : ''}>${esc(p.username)}</option>`).join('')}</select>
+            <button class="link red" data-delm="${m.id}" aria-label="Remover ${esc(m.name)}">✕</button></div>` : ''}</div>`;
+      }).join('')}
+      ${admin ? '<button class="btn ghost" id="addm" style="margin-top:12px">+ Adicionar membro</button>' : ''}
+    </div>
+    <div class="card"><h2 style="margin-bottom:8px">Contas (${S.members.length})</h2>
       ${S.members.map(m => `<div class="member"><div>${esc(m.username)}${m.is_admin ? '<div class="small">Admin</div>' : ''}</div>
         ${admin && m.id !== S.profile.id ? `<label class="switch" style="margin:0" aria-label="Admin ${esc(m.username)}"><input type="checkbox" data-admin="${m.id}" ${m.is_admin ? 'checked' : ''}><span></span></label>` : ''}</div>`).join('')}
     </div>`;
@@ -384,6 +404,21 @@ async function viewGroup() {
     if (error) return toast(errMsg(error));
     await share(data); viewGroup();
   };
+  document.getElementById('addm').onclick = async () => {
+    const name = prompt('Nome do novo membro:')?.trim();
+    if (!name) return;
+    const { error } = await sb.from('members').insert({ name });
+    if (error) toast(error.code === '23505' ? 'Já existe um membro com esse nome.' : errMsg(error)); viewGroup();
+  };
+  main.querySelectorAll('[data-link]').forEach(sel => sel.onchange = async () => {
+    const { error } = await sb.from('members').update({ user_id: sel.value || null }).eq('id', +sel.dataset.link);
+    if (error) toast(errMsg(error)); else toast('Ligação guardada'); viewGroup();
+  });
+  main.querySelectorAll('[data-delm]').forEach(b => b.onclick = async () => {
+    const m = S.roster.find(r => r.id === +b.dataset.delm);
+    if (!confirm(`Remover ${m.name}? As presenças deste membro também são apagadas.`)) return;
+    await sb.from('members').delete().eq('id', m.id); viewGroup();
+  });
   main.querySelectorAll('[data-share]').forEach(b => b.onclick = () => share(b.dataset.share));
   main.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
     if (!confirm('Cancelar este link? Quem ainda não criou conta já não o vai poder usar.')) return;
