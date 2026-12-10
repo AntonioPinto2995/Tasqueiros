@@ -438,7 +438,8 @@ async function viewMap() {
   const by = new Map();
   for (const x of spots.filter(x => x.lat != null && x.lng != null)) {
     const k = `${x.name.toLowerCase()}|${x.lat.toFixed(3)}|${x.lng.toFixed(3)}`;
-    const g = by.get(k) ?? { ...x, visits: [] };
+    const g = by.get(k) ?? { ...x, visits: [], ids: [] };
+    if (x.id) g.ids.push(x.id);
     const org = S.roster.find(m => m.id === x.dinner.organizer_id);
     g.visits.push(`${monthYear(x.dinner.dinner_date)}${org ? ' · ' + org.name : ''}`); by.set(k, g);
   }
@@ -448,13 +449,14 @@ async function viewMap() {
   const bounds = [];
   for (const g of pts) {
     L.circleMarker([g.lat, g.lng], { radius: 9 + Math.min(g.visits.length, 5) * 2, color: '#fff', weight: 2, fillColor: '#7A1F1F', fillOpacity: .9 })
-      .addTo(S.map).bindPopup(`<b>${esc(g.name)}</b>${g.city ? '<br>' + esc(g.city) : ''}${g.notes ? '<br><i>' + esc(g.notes) + '</i>' : ''}<br>${g.visits.map(esc).join('<br>')}`);
+      .addTo(S.map).bindPopup(`<b>${esc(g.name)}</b>${g.city ? '<br>' + esc(g.city) : ''}${g.notes ? '<br><i>' + esc(g.notes) + '</i>' : ''}<br>${g.visits.map(esc).join('<br>')}${
+        S.profile.is_admin && g.ids.length ? `<br><button class="link" data-fix="${g.ids.join(',')}" style="padding:6px 0 0">Corrigir posição</button>` : ''}`);
     bounds.push([g.lat, g.lng]);
   }
   if (bounds.length > 1) S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
   else if (bounds.length === 1) S.map.setView(bounds[0], 12);
   setTimeout(() => S.map?.invalidateSize(), 100);
-  if (S.profile.is_admin && missing.length) mapPanel(missing);
+  if (S.profile.is_admin) mapPanel(missing, spots.filter(x => x.id));
 }
 
 const monthYear = iso => { const [y, m] = iso.split('-'); return `${MONTHS[+m - 1]} ${y}`; };
@@ -468,37 +470,86 @@ async function geocode(q) {
 }
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
-function mapPanel(missing) {
+// Lê coordenadas coladas: "41.53, -8.61" ou um link longo do Google Maps
+function parseCoords(txt) {
+  const m = txt.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ?? txt.match(/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/) ?? txt.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  if (!m) return null;
+  const lat = +m[1], lng = +m[2];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
+function mapPanel(missing, all) {
   const el = document.getElementById('mappanel');
   el.classList.remove('hidden');
-  el.innerHTML = `<b>${missing.length} ${missing.length === 1 ? 'local sem posição' : 'locais sem posição'} no mapa</b>
-    <p class="small" style="margin:4px 0 10px">Só os admins veem isto. A procura usa o OpenStreetMap e demora cerca de 1 segundo por local.</p>
-    <button class="btn" id="geo">Localizar automaticamente</button>
-    <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Ver lista e indicar à mão</summary>
-      <div class="results">${missing.map(x => `<button type="button" data-place="${x.id}">${esc(x.name)}<span class="small"> · ${esc(monthYear(x.dinner.dinner_date))}</span></button>`).join('')}</div>
-    </details>`;
-  el.querySelectorAll('[data-place]').forEach(b => b.onclick = async () => {
-    const x = missing.find(m => m.id === +b.dataset.place);
-    const q = prompt(`Onde fica "${x.name}"? Escreve a localidade ou a morada:`, x.city ?? '');
-    if (!q) return;
-    const hit = await geocode(`${x.name}, ${q}`) ?? await geocode(q);
-    if (!hit) return toast('Não encontrei. Experimenta só a localidade.');
-    await sb.from('places').update({ lat: hit.lat, lng: hit.lng, city: x.city ?? q }).eq('id', x.id);
-    toast('Local colocado no mapa'); renderShell();
+  let fixing = null, pin = null;
+  const sorted = [...all].sort((a, b) => b.dinner.dinner_date.localeCompare(a.dinner.dinner_date));
+
+  const idle = () => {
+    fixing = null; if (pin) { pin.remove(); pin = null; }
+    S.map.getContainer().style.cursor = '';
+    el.innerHTML = `<details ${missing.length ? 'open' : ''}><summary><b>Ferramentas de admin</b>${missing.length ? ` · ${missing.length} sem posição` : ''}</summary>
+      <label style="margin:10px 0">Corrigir a posição de um local
+        <select id="pick" style="display:block;width:100%;margin-top:6px;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:12px;background:#fff">
+          <option value="">Escolhe o local…</option>${sorted.map(x => `<option value="${x.id}">${x.lat == null ? '⚠ ' : ''}${esc(x.name)} · ${esc(monthYear(x.dinner.dinner_date))}</option>`).join('')}
+        </select></label>
+      ${missing.length ? '<button class="btn ghost" id="geo">Procurar automaticamente os que faltam</button>' : ''}
+      <p class="small" style="margin:8px 0 0">⚠ = ainda sem posição. Também podes tocar num ponto do mapa e escolher "Corrigir posição".</p></details>`;
+    el.querySelector('#pick').onchange = e => e.target.value && fix([+e.target.value]);
+    const geo = el.querySelector('#geo');
+    if (geo) geo.onclick = () => autoLocate(geo);
+  };
+
+  const fix = ids => {
+    const x = all.find(a => a.id === ids[0]);
+    fixing = ids; S.map.closePopup();
+    S.map.getContainer().style.cursor = 'crosshair';
+    if (x.lat != null) { S.map.setView([x.lat, x.lng], 15); S.map.panBy([0, 130]); }
+    el.innerHTML = `<b>Onde fica "${esc(x.name)}"?</b>
+      <p class="small" style="margin:4px 0 6px">Toca no mapa no sítio certo, <b>ou</b> cola as coordenadas do Google Maps.</p>
+      <details class="small" style="margin-bottom:8px"><summary style="cursor:pointer">Como copio as coordenadas?</summary>
+        No PC: botão direito em cima do restaurante no Google Maps e clica nos números que aparecem no topo do menu.
+        No telemóvel: carrega uns segundos em cima do sítio e copia os números que aparecem na barra de pesquisa.</details>
+      <label style="margin-bottom:10px">Coordenadas<input id="coords" placeholder="41.5317, -8.6189" inputmode="decimal"></label>
+      <button class="btn" id="savefix" disabled>Guardar posição</button>
+      <button class="btn ghost" id="cancelfix">Cancelar</button>`;
+    const inp = el.querySelector('#coords'), save = el.querySelector('#savefix');
+    const setPin = c => {
+      if (pin) pin.setLatLng([c.lat, c.lng]);
+      else pin = L.circleMarker([c.lat, c.lng], { radius: 12, color: '#fff', weight: 3, fillColor: '#C9A227', fillOpacity: 1 }).addTo(S.map);
+      inp.value = `${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}`; save.disabled = false;
+    };
+    inp.oninput = () => { const c = parseCoords(inp.value); save.disabled = !c; if (c) { setPin(c); S.map.setView([c.lat, c.lng], 16); S.map.panBy([0, 130]); } };
+    const onMap = ev => fixing && setPin({ lat: ev.latlng.lat, lng: ev.latlng.lng });
+    S.map.on('click', onMap);
+    el.querySelector('#cancelfix').onclick = () => { S.map.off('click', onMap); idle(); };
+    save.onclick = async () => {
+      const c = parseCoords(inp.value); if (!c) return;
+      save.disabled = true;
+      const { error } = await sb.from('places').update({ lat: c.lat, lng: c.lng }).in('id', fixing);
+      if (error) { save.disabled = false; return toast(errMsg(error)); }
+      toast('Posição guardada'); renderShell();
+    };
+  };
+
+  S.map.on('popupopen', ev => {
+    ev.popup.getElement()?.querySelector('[data-fix]')?.addEventListener('click', b => fix(b.currentTarget.dataset.fix.split(',').map(Number)));
   });
-  document.getElementById('geo').onclick = async e => {
-    e.target.disabled = true;
+
+  const autoLocate = async btn => {
+    btn.disabled = true;
     let ok = 0;
     for (const [i, x] of missing.entries()) {
-      e.target.textContent = `A procurar ${i + 1} de ${missing.length}…`;
-      const tries = [x.city ? `${x.name}, ${x.city}` : null, `${x.name}, Portugal`, x.name].filter(Boolean);
+      btn.textContent = `A procurar ${i + 1} de ${missing.length}…`;
+      const tries = [x.city ? `${x.name}, ${x.city}` : null, `${x.name}, Portugal`].filter(Boolean);
       let hit = null;
       for (const q of tries) { try { hit = await geocode(q); } catch {} await pause(1100); if (hit) break; }
       if (hit) { await sb.from('places').update({ lat: hit.lat, lng: hit.lng }).eq('id', x.id); ok++; }
     }
-    toast(`${ok} de ${missing.length} locais colocados no mapa`);
+    toast(`${ok} de ${missing.length} encontrados. Confirma-os no mapa.`);
     renderShell();
   };
+
+  idle();
 }
 
 // ---------- agenda: todos os meses com organizador ----------
