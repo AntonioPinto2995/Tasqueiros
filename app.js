@@ -26,6 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
+const APP_VERSION = 19; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -896,7 +897,8 @@ async function viewGroup() {
     <div class="card"><h2 style="margin-bottom:8px">Contas (${S.members.length})</h2>
       ${S.members.map(m => `<div class="member"><div class="mrow">${avatar(m.avatar_url, m.username, 36)}<div>${esc(m.username)}${m.is_admin ? '<div class="small">Admin</div>' : ''}</div></div>
         ${admin && m.id !== S.profile.id ? `<label class="switch" style="margin:0" aria-label="Admin ${esc(m.username)}"><input type="checkbox" data-admin="${m.id}" ${m.is_admin ? 'checked' : ''}><span></span></label>` : ''}</div>`).join('')}
-    </div>`;
+    </div>
+    <p class="small" style="text-align:center;margin:18px 0 0">Versão ${APP_VERSION}</p>`;
   document.getElementById('out').onclick = () => sb.auth.signOut();
   const photo = document.getElementById('photo');
   document.getElementById('photoBtn').onclick = () => photo.click();
@@ -982,4 +984,17 @@ sb.auth.onAuthStateChange((event, session) => {
 });
 window.addEventListener('hashchange', () => { if (!S.session) route(); });
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// Atualizações: procura versão nova ao abrir e sempre que a app volta ao ecrã; quando há, recarrega sozinha.
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true; location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(() => {});
+}
