@@ -179,3 +179,5 @@ dialog h1 { margin-bottom: 18px; }
 .pill.open { border: 1.5px dashed var(--wine); color: var(--wine); }
 .pill.none { background: #EFE8DF; color: var(--muted); }
 @media (max-width: 360px) { .ag-row { grid-template-columns: 74px minmax(0, 1fr); } .ag-row .pill { grid-column: 2; justify-self: start; } }
+
+.clip video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
