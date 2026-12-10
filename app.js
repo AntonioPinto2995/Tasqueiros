@@ -52,11 +52,11 @@ const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1
 
 async function loadProfile() {
   if (!S.session) { S.profile = null; return; }
-  const { data } = await sb.from('profiles').select('id, username, is_admin').eq('id', S.session.user.id).single();
+  const { data } = await sb.from('profiles').select('id, username, is_admin, avatar_url').eq('id', S.session.user.id).single();
   S.profile = data ?? null;
 }
 async function loadMembers() {
-  const { data } = await sb.from('profiles').select('id, username, is_admin').order('username');
+  const { data } = await sb.from('profiles').select('id, username, is_admin, avatar_url').order('username');
   S.members = data ?? [];
 }
 async function loadRoster() {
@@ -82,6 +82,34 @@ async function loadTrophies(dinners, att) {
   }
   return byYear; // { '2026': { memberId: ['Tasqueiro do ano', 'Tasco do ano'] } }
 }
+// Foto de perfil (ou iniciais, se não houver)
+const safeImg = u => typeof u === 'string' && u.startsWith('https://') ? u : null;
+function avatar(url, name, size = 32) {
+  const u = safeImg(url);
+  const ini = String(name ?? '?').replace(/[^\p{L}\p{N} ]/gu, '').split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+  return `<span class="av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .4)}px">${u ? `<img src="${esc(u)}" alt="" loading="lazy">` : esc(ini)}</span>`;
+}
+const memberAvatar = (m, size) => avatar(S.members.find(p => p.id === m?.user_id)?.avatar_url, m?.name, size);
+
+// Reduz a foto a 256x256 (corte ao centro) e envia para o Supabase Storage
+async function uploadAvatar(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+    const path = `${S.profile.id}/avatar.jpg`;
+    const { error } = await sb.storage.from('avatars').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '60' });
+    if (error) throw error;
+    const pub = sb.storage.from('avatars').getPublicUrl(path).data.publicUrl + `?v=${Date.now()}`;
+    const { error: e2 } = await sb.rpc('set_my_avatar', { p_url: pub });
+    if (e2) throw e2;
+    S.profile.avatar_url = pub;
+  } finally { URL.revokeObjectURL(url); }
+}
+
 const founderTag = m => m?.founder ? '<span title="Fundador">⚜️</span>' : '';
 const trophyTag = list => list?.length ? `<span title="${esc(list.join(' e '))}">${'🏆'.repeat(list.length)}</span> ` : '';
 
@@ -177,7 +205,7 @@ function viewHome() {
       <video src="home.mp4" poster="poster.jpg" autoplay muted loop playsinline preload="auto" aria-label="Vinho tinto a ser servido num copo"></video>
     </div>
     <h1 class="home-title">Bem-vindo ao melhor grupo das tascas</h1>
-    <p class="home-sub">Olá, ${esc(S.profile.username)}. A mesa está posta.</p>
+    <p class="home-sub home-hello">${avatar(S.profile.avatar_url, S.profile.username, 30)} Olá, ${esc(S.profile.username)}. A mesa está posta.</p>
   </section>`;
   // Alguns telemóveis só arrancam o vídeo depois de o chamar explicitamente
   const v = $main().querySelector('video');
@@ -192,7 +220,7 @@ async function viewDinners() {
   const [d, a] = await Promise.all([
     sb.from('dinners').select('*').order('dinner_date', { ascending: false }),
     sb.from('attendance').select('dinner_id, member_id'),
-    loadRoster(),
+    loadRoster(), loadMembers(),
   ]);
   const dinners = d.data ?? [];
   let att = a.data ?? [];
@@ -212,7 +240,7 @@ async function viewDinners() {
       `<button role="tab" aria-selected="${y === S.year}" class="yr ${y === S.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
     if (years.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças em ${S.year} (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${
       rank.length ? rank.map(({ m, n }) =>
-      `<div class="rank-row"><span>${founderTag(m)}${trophyTag(trophies[S.year]?.[m.id]) || (m.founder ? ' ' : '')}${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
+      `<div class="rank-row"><span class="rk-name">${memberAvatar(m, 24)}${founderTag(m)}${trophyTag(trophies[S.year]?.[m.id]) || (m.founder ? ' ' : '')}${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
       : '<p style="margin:0;color:var(--rose)">Ainda sem presenças marcadas neste ano.</p>'}</div>`;
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
     if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
@@ -614,7 +642,12 @@ async function viewGroup() {
     isIOS() ? 'No Safari, toca em Partilhar e depois em "Adicionar ao ecrã principal".'
             : 'No Chrome, abre o menu (⋮) e escolhe "Instalar aplicação" ou "Adicionar ao ecrã principal".'}</p></div>` : '';
   main.innerHTML = `${installHint}
-    <div class="card"><div class="small">Sessão iniciada como</div><h2>${esc(S.profile.username)}${admin ? ' · Admin' : ''}</h2>
+    <div class="card"><div class="me">
+        <label class="me-photo" title="Mudar foto">${avatar(S.profile.avatar_url, S.profile.username, 72)}<span class="me-edit">✎</span>
+          <input type="file" id="photo" accept="image/*" class="hidden"></label>
+        <div><div class="small">Sessão iniciada como</div><h2>${esc(S.profile.username)}${admin ? ' · Admin' : ''}</h2>
+          <button class="link" id="photoBtn" style="padding-left:0">${S.profile.avatar_url ? 'Mudar foto de perfil' : 'Pôr foto de perfil'}</button>
+          ${S.profile.avatar_url ? '<button class="link red" id="photoDel">Remover</button>' : ''}</div></div>
       <button class="btn ghost" id="out" style="margin-top:12px">Terminar sessão</button></div>
     ${admin ? `<div class="card"><h2>Convidar</h2>
       <p class="small">Cada link pode ser usado por várias pessoas durante 7 dias. Podes cancelá-lo antes, se for preciso.</p>
@@ -627,8 +660,8 @@ async function viewGroup() {
       ${S.roster.map(m => {
         const acc = S.members.find(p => p.id === m.user_id);
         const free = S.members.filter(p => p.id === m.user_id || !S.roster.some(r => r.user_id === p.id));
-        return `<div class="member"><div>${m.founder ? '⚜️ ' : ''}${esc(m.name)}<div class="small">${m.founder ? 'Fundador · ' : ''}${acc ? 'Conta: ' + esc(acc.username) : 'Sem conta ligada'}</div>
-          ${admin ? `<label class="small" style="display:flex;align-items:center;gap:6px;margin:6px 0 0;font-weight:600"><input type="checkbox" data-founder="${m.id}" ${m.founder ? 'checked' : ''} style="width:18px;height:18px;margin:0"> Fundador</label>` : ''}</div>
+        return `<div class="member"><div class="mrow">${memberAvatar(m, 36)}<div>${m.founder ? '⚜️ ' : ''}${esc(m.name)}<div class="small">${m.founder ? 'Fundador · ' : ''}${acc ? 'Conta: ' + esc(acc.username) : 'Sem conta ligada'}</div>
+          ${admin ? `<label class="small" style="display:flex;align-items:center;gap:6px;margin:6px 0 0;font-weight:600"><input type="checkbox" data-founder="${m.id}" ${m.founder ? 'checked' : ''} style="width:18px;height:18px;margin:0"> Fundador</label>` : ''}</div></div>
           ${admin ? `<div style="display:flex;gap:4px;align-items:center"><select data-link="${m.id}" aria-label="Conta de ${esc(m.name)}" style="max-width:130px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:15px">
             <option value="">Sem conta</option>${free.map(p => `<option value="${p.id}" ${p.id === m.user_id ? 'selected' : ''}>${esc(p.username)}</option>`).join('')}</select>
             <button class="link red" data-delm="${m.id}" aria-label="Remover ${esc(m.name)}">✕</button></div>` : ''}</div>`;
@@ -636,10 +669,25 @@ async function viewGroup() {
       ${admin ? '<button class="btn ghost" id="addm" style="margin-top:12px">+ Adicionar membro</button>' : ''}
     </div>
     <div class="card"><h2 style="margin-bottom:8px">Contas (${S.members.length})</h2>
-      ${S.members.map(m => `<div class="member"><div>${esc(m.username)}${m.is_admin ? '<div class="small">Admin</div>' : ''}</div>
+      ${S.members.map(m => `<div class="member"><div class="mrow">${avatar(m.avatar_url, m.username, 36)}<div>${esc(m.username)}${m.is_admin ? '<div class="small">Admin</div>' : ''}</div></div>
         ${admin && m.id !== S.profile.id ? `<label class="switch" style="margin:0" aria-label="Admin ${esc(m.username)}"><input type="checkbox" data-admin="${m.id}" ${m.is_admin ? 'checked' : ''}><span></span></label>` : ''}</div>`).join('')}
     </div>`;
   document.getElementById('out').onclick = () => sb.auth.signOut();
+  const photo = document.getElementById('photo');
+  document.getElementById('photoBtn').onclick = () => photo.click();
+  photo.onchange = async () => {
+    const f = photo.files?.[0]; if (!f) return;
+    toast('A enviar a foto…');
+    try { await uploadAvatar(f); toast('Foto atualizada'); } catch (e) { toast('Não foi possível usar esta foto: ' + errMsg(e)); }
+    viewGroup();
+  };
+  const del = document.getElementById('photoDel');
+  if (del) del.onclick = async () => {
+    if (!confirm('Remover a tua foto de perfil?')) return;
+    await sb.storage.from('avatars').remove([`${S.profile.id}/avatar.jpg`]);
+    await sb.rpc('set_my_avatar', { p_url: null });
+    S.profile.avatar_url = null; viewGroup();
+  };
   if (!admin) return;
   document.getElementById('inv').onclick = async () => {
     const { data, error } = await sb.rpc('create_invite');
