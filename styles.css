@@ -231,3 +231,11 @@ dialog h1 { margin-bottom: 18px; }
 .tq-grid { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
 nav.tabs button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 0; padding-right: 0; letter-spacing: -.02em; }
 @media (max-width: 420px) { nav.tabs button { font-size: 9.5px; } }
+
+.ptype { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+.ptype label { margin: 0; }
+.ptype input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ptype span { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 52px; padding: 8px; border-radius: 12px;
+  border: 1.5px solid var(--line); background: #fff; color: var(--ink); font-weight: 700; font-size: 15px; cursor: pointer; }
+.ptype input:checked + span { border-color: var(--wine); background: var(--wine); color: #fff; }
+.ptype input:focus-visible + span { outline: 2px solid var(--wine); outline-offset: 2px; }

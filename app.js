@@ -474,8 +474,8 @@ async function viewPolls() {
     const tasco = p.kind === 'tasco_do_ano';
     const win = p.poll_options.find(o => o.id === p.winner_option_id);
     const winOrg = win && S.roster.find(m => m.id === dinnerOf(win.dinner_id)?.organizer_id);
-    html += `<div class="card ${tasco ? 'tasco' : ''}">${tasco ? '<div class="badge">🏆 Jantar de Natal</div>' : ''}<h2>${esc(p.question)}</h2>
-      <p class="small" style="margin:2px 0 12px">${tasco ? 'Votação automática' : esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
+    html += `<div class="card ${tasco ? 'tasco' : ''}">${tasco ? '<div class="badge">🏆 Tasco do ano</div>' : ''}<h2>${esc(p.question)}</h2>
+      <p class="small" style="margin:2px 0 12px">${tasco ? 'Escolham o melhor tasco do ano' : esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
       ${win ? `<div class="winner">🏆 <b>${esc(win.label)}</b> é o Tasco do ano ${p.year}${winOrg ? `<br><span class="small">Combinado por ${esc(winOrg.name)}, que ganha o troféu</span>` : '<br><span class="small">Este jantar não tem ninguém indicado em "Quem combinou".</span>'}</div>` : ''}
       ${tasco && !p.poll_options.length ? '<p class="small">Ainda não há restaurantes deste ano registados. Preenche os jantares de janeiro a novembro e volta aqui.</p>' : ''}
       ${p.poll_options.sort((a, b) => a.id - b.id).map(o => {
@@ -526,12 +526,38 @@ async function viewPolls() {
 function pollForm() {
   openModal(`
     <h1>Nova votação</h1>
-    <label>Pergunta<input name="q" placeholder="Onde vamos em janeiro?" required></label>
-    <div id="opts"></div>
-    <button type="button" class="btn ghost" id="more" style="margin-bottom:14px">+ Adicionar opção</button>
-    <label>Fecha daqui a quantos dias? (vazio = sem prazo)<input name="days" inputmode="numeric"></label>
+    <div class="ptype" role="radiogroup" aria-label="Tipo de votação">
+      <label><input type="radio" name="kind" value="normal" checked><span>Votação normal</span></label>
+      <label><input type="radio" name="kind" value="tasco"><span>🏆 Tasco do ano ${new Date().getFullYear()}</span></label>
+    </div>
+    <div id="normal">
+      <label>Pergunta<input name="q" placeholder="Onde vamos em janeiro?"></label>
+      <div id="opts"></div>
+      <button type="button" class="btn ghost" id="more" style="margin-bottom:14px">+ Adicionar opção</button>
+      <label>Fecha daqui a quantos dias? (vazio = sem prazo)<input name="days" inputmode="numeric"></label>
+    </div>
+    <div id="tasco" class="hidden">
+      <p style="margin:0 0 8px">A votação é criada com todos os tascos de janeiro a novembro de ${new Date().getFullYear()}. Os que forem registados depois entram sozinhos enquanto estiver aberta. Só um admin a pode fechar.</p>
+      <div id="tlist" class="small" style="margin-bottom:14px">A carregar os tascos…</div>
+    </div>
     <button class="btn" id="save">Criar votação</button>
     <button type="button" class="btn ghost" id="cancel">Cancelar</button>`, f => {
+    const year = new Date().getFullYear();
+    let tascoLoaded = false;
+    f.querySelectorAll('[name=kind]').forEach(r => r.onchange = async () => {
+      const tasco = f.kind.value === 'tasco';
+      f.querySelector('#normal').classList.toggle('hidden', tasco);
+      f.querySelector('#tasco').classList.toggle('hidden', !tasco);
+      if (tasco && !tascoLoaded) {
+        tascoLoaded = true;
+        const { data } = await sb.from('dinners').select('dinner_date, restaurant')
+          .gte('dinner_date', `${year}-01-01`).lt('dinner_date', `${year}-12-01`).order('dinner_date');
+        const list = (data ?? []).filter(d => !d.restaurant.startsWith('Jantar de '));
+        f.querySelector('#tlist').innerHTML = list.length
+          ? `<b>${list.length} ${list.length === 1 ? 'tasco' : 'tascos'}:</b><ul style="margin:6px 0 0;padding-left:18px">${list.map(d => `<li>${esc(d.restaurant)} <span style="opacity:.7">· ${esc(MONTHS[+d.dinner_date.slice(5, 7) - 1])}</span></li>`).join('')}</ul>`
+          : 'Ainda não há tascos deste ano registados nos Jantares. A votação é criada na mesma e as opções aparecem à medida que os jantares forem registados.';
+      }
+    });
     const opts = f.querySelector('#opts');
     const add = () => { const n = opts.children.length + 1; opts.insertAdjacentHTML('beforeend', `<label>Opção ${n}<input name="o"></label>`); };
     add(); add();
@@ -539,6 +565,14 @@ function pollForm() {
     f.querySelector('#cancel').onclick = closeModal;
     f.onsubmit = async e => {
       e.preventDefault();
+      if (f.kind.value === 'tasco') {
+        f.querySelector('#save').disabled = true;
+        const { data, error } = await sb.rpc('create_tasco_poll');
+        if (error) { f.querySelector('#save').disabled = false; return toast(errMsg(error)); }
+        const r = Array.isArray(data) ? data[0] : data;
+        closeModal(); toast(r?.created ? 'Votação do Tasco do ano criada' : 'A votação do Tasco do ano já existia: está no topo da lista'); viewPolls();
+        return;
+      }
       const q = f.q.value.trim();
       const options = [...f.querySelectorAll('[name=o]')].map(i => i.value.trim()).filter(Boolean);
       if (!q || options.length < 2) return toast('Escreve a pergunta e pelo menos 2 opções.');
