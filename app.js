@@ -321,7 +321,7 @@ async function viewDinners() {
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
     if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
     for (const x of ofYear) {
-      const canEdit = x.created_by === S.profile.id || S.profile.is_admin;
+      const canEdit = canEditDinner(x);
       const pics = photos.filter(p => p.dinner_id === x.id);
       const canPhoto = S.profile.is_admin && x.dinner_date <= todayIso() && pics.length < 2;
       html += `<div class="card">
@@ -394,7 +394,7 @@ function dinnerForm(d, presetIso = null, after = null) {
   openModal(`
     <h1>${d ? 'Editar jantar' : 'Novo jantar'}</h1>
     <label>Data (DD/MM/AAAA)<input name="date" inputmode="numeric" value="${esc(shortDate(d?.dinner_date ?? presetIso ?? todayIso()))}" required></label>
-    <label>Restaurante<input name="restaurant" value="${esc(d?.restaurant)}" placeholder="Tasca do Zé" required></label>
+    <label>Restaurante<input name="restaurant" value="${esc(d?.restaurant?.startsWith('Jantar de ') ? '' : d?.restaurant)}" placeholder="Tasca do Zé" required></label>
     <label>Localidade ou morada<input name="city" value="${esc(d?.city)}" placeholder="Barcelos"></label>
     <button type="button" class="btn ghost" id="search"></button>
     <div class="results" id="results" style="margin:8px 0 14px"></div>
@@ -759,15 +759,45 @@ async function viewAgenda() {
         const done = d.dinner_date <= today;
         const placeholder = d.restaurant.startsWith('Jantar de ');
         return `<div class="ag-row">
-          <div class="ag-m">${r.name}<div class="small">${done ? '' : esc(fmtDate(d.dinner_date).replace(/ de \d{4}$/, ''))}</div></div>
+          <div class="ag-m">${r.name}<div class="small">${done || placeholder ? '' : esc(fmtDate(d.dinner_date).replace(/ de \d{4}$/, ''))}</div></div>
           <div class="ag-b"><b>${placeholder ? '<span class="small">Restaurante por indicar</span>' : esc(d.restaurant)}</b>
-            <div class="small">${org ? `Organizado por ${founderTag(org)}${founderTag(org) ? ' ' : ''}${esc(org.name)}` : 'Organizador por indicar'}</div></div>
+            <div class="small">${org ? `Organizado por ${founderTag(org)}${founderTag(org) ? ' ' : ''}${esc(org.name)}` : 'Organizador por indicar'}</div>
+            ${!done && canEditDinner(d) ? `<button class="link" data-complete="${d.id}" style="padding-left:0">${placeholder ? 'Completar' : 'Editar'}</button>` : ''}</div>
           ${pill(done ? 'done' : 'plan', done ? 'Realizado' : 'Programado')}</div>`;
       }).join('');
     }).join('')}</div>
-    <p class="small" style="text-align:center;margin-top:14px">Toca num mês por marcar para criar o jantar. A agenda atualiza-se sozinha com os jantares novos.</p>`;
+    <p class="small" style="text-align:center;margin-top:14px">Para marcar um mês basta escolher quem organiza; o restaurante e o dia podem ser indicados depois em "Completar". A agenda atualiza-se sozinha.</p>`;
   main.querySelectorAll('[data-ay]').forEach(b => b.onclick = () => { S.agendaYear = +b.dataset.ay; viewAgenda(); });
-  main.querySelectorAll('[data-new]').forEach(b => b.onclick = () => dinnerForm(null, `${b.dataset.new}-01`, viewAgenda));
+  main.querySelectorAll('[data-new]').forEach(b => b.onclick = () => quickPlan(b.dataset.new));
+  main.querySelectorAll('[data-complete]').forEach(b => b.onclick = () => dinnerForm(dinners.find(d => d.id === +b.dataset.complete), null, viewAgenda));
+}
+
+const canEditDinner = d => d.created_by === S.profile.id || S.profile.is_admin || myMember()?.id === d.organizer_id;
+
+// Marcar um mês só com quem organiza; o resto completa-se depois
+function quickPlan(ym) {
+  const [y, m] = ym.split('-');
+  const month = MONTHS[+m - 1];
+  openModal(`
+    <h1>Marcar ${month} ${y}</h1>
+    <p class="small" style="margin:-8px 0 16px">Escolhe só quem organiza. O restaurante, o dia e o local podem ser indicados depois, em "Completar".</p>
+    <label>Quem organiza<select name="org" required style="display:block;width:100%;margin-top:6px;padding:12px;font-size:16px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink)">
+      <option value="">Escolhe…</option>${S.roster.map(r => `<option value="${r.id}" ${r.id === myMember()?.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
+    <button class="btn" id="save">Marcar</button>
+    <button type="button" class="btn ghost" id="full">Preencher já tudo</button>
+    <button type="button" class="btn ghost" id="cancel">Cancelar</button>`, f => {
+    f.querySelector('#cancel').onclick = closeModal;
+    f.querySelector('#full').onclick = () => { closeModal(); dinnerForm(null, `${ym}-01`, viewAgenda); };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (!f.org.value) return toast('Escolhe quem organiza.');
+      f.querySelector('#save').disabled = true;
+      const { error } = await sb.from('dinners').insert({ dinner_date: `${ym}-01`, restaurant: `Jantar de ${month}`,
+        organizer_id: +f.org.value, created_by: S.profile.id });
+      if (error) { f.querySelector('#save').disabled = false; return toast(errMsg(error)); }
+      closeModal(); toast(`${month[0].toUpperCase() + month.slice(1)} marcado`); viewAgenda();
+    };
+  });
 }
 
 // ---------- tasqueiros: gostos de cada um ----------
