@@ -58,7 +58,7 @@ async function loadMembers() {
   S.members = data ?? [];
 }
 async function loadRoster() {
-  const { data } = await sb.from('members').select('id, name, user_id').order('name');
+  const { data } = await sb.from('members').select('id, name, user_id, founder').order('name');
   S.roster = data ?? [];
 }
 // 🏆 por ano: quem tem mais presenças (empates contam) e quem combinou o Tasco do ano vencedor
@@ -80,6 +80,7 @@ async function loadTrophies(dinners, att) {
   }
   return byYear; // { '2026': { memberId: ['Tasqueiro do ano', 'Tasco do ano'] } }
 }
+const founderTag = m => m?.founder ? '<span title="Fundador">⚜️</span>' : '';
 const trophyTag = list => list?.length ? `<span title="${esc(list.join(' e '))}">${'🏆'.repeat(list.length)}</span> ` : '';
 
 const myMember = () => S.roster.find(m => m.user_id === S.profile?.id);
@@ -274,7 +275,7 @@ async function viewDinners() {
       `<button role="tab" aria-selected="${y === S.year}" class="yr ${y === S.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
     if (years.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças em ${S.year} (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${
       rank.length ? rank.map(({ m, n }) =>
-      `<div class="rank-row"><span>${trophyTag(trophies[S.year]?.[m.id])}${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
+      `<div class="rank-row"><span>${founderTag(m)}${trophyTag(trophies[S.year]?.[m.id]) || (m.founder ? ' ' : '')}${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
       : '<p style="margin:0;color:var(--rose)">Ainda sem presenças marcadas neste ano.</p>'}</div>`;
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
     if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
@@ -287,7 +288,7 @@ async function viewDinners() {
         ${x.organizer_id ? `<div class="small">Combinado por ${esc(S.roster.find(m => m.id === x.organizer_id)?.name ?? '?')}</div>` : ''}
         ${x.notes ? `<p style="margin:6px 0 0">${esc(x.notes)}</p>` : ''}
         <div class="small" style="margin-top:8px">${att.filter(a => a.dinner_id === x.id).length} presentes</div>
-        <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${esc(m.name)}</button>`).join('')}</div>
+        <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${m.founder ? '⚜️ ' : ''}${esc(m.name)}</button>`).join('')}</div>
         ${canEdit ? `<button class="link" data-edit="${x.id}" style="margin-top:6px;padding-left:0">Editar</button>` : ''}
       </div>`;
     }
@@ -527,7 +528,8 @@ async function viewGroup() {
       ${S.roster.map(m => {
         const acc = S.members.find(p => p.id === m.user_id);
         const free = S.members.filter(p => p.id === m.user_id || !S.roster.some(r => r.user_id === p.id));
-        return `<div class="member"><div>${esc(m.name)}<div class="small">${acc ? 'Conta: ' + esc(acc.username) : 'Sem conta ligada'}</div></div>
+        return `<div class="member"><div>${m.founder ? '⚜️ ' : ''}${esc(m.name)}<div class="small">${m.founder ? 'Fundador · ' : ''}${acc ? 'Conta: ' + esc(acc.username) : 'Sem conta ligada'}</div>
+          ${admin ? `<label class="small" style="display:flex;align-items:center;gap:6px;margin:6px 0 0;font-weight:600"><input type="checkbox" data-founder="${m.id}" ${m.founder ? 'checked' : ''} style="width:18px;height:18px;margin:0"> Fundador</label>` : ''}</div>
           ${admin ? `<div style="display:flex;gap:4px;align-items:center"><select data-link="${m.id}" aria-label="Conta de ${esc(m.name)}" style="max-width:130px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:15px">
             <option value="">Sem conta</option>${free.map(p => `<option value="${p.id}" ${p.id === m.user_id ? 'selected' : ''}>${esc(p.username)}</option>`).join('')}</select>
             <button class="link red" data-delm="${m.id}" aria-label="Remover ${esc(m.name)}">✕</button></div>` : ''}</div>`;
@@ -551,6 +553,10 @@ async function viewGroup() {
     const { error } = await sb.from('members').insert({ name });
     if (error) toast(error.code === '23505' ? 'Já existe um membro com esse nome.' : errMsg(error)); viewGroup();
   };
+  main.querySelectorAll('[data-founder]').forEach(c => c.onchange = async () => {
+    const { error } = await sb.from('members').update({ founder: c.checked }).eq('id', +c.dataset.founder);
+    if (error) toast(errMsg(error)); viewGroup();
+  });
   main.querySelectorAll('[data-link]').forEach(sel => sel.onchange = async () => {
     const { error } = await sb.from('members').update({ user_id: sel.value || null }).eq('id', +sel.dataset.link);
     if (error) toast(errMsg(error)); else toast('Ligação guardada'); viewGroup();
