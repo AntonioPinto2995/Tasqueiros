@@ -30,6 +30,7 @@ const isStandalone = () => matchMedia('(display-mode: standalone)').matches || n
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
 const ICONS = {
+  tasqueiros: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M2 6v4M3.5 6v4M2.75 10v8M22 6c-1.4.8-2 2.6-2 5h2v7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>',
   agenda: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   inicio: '<path d="M3 11 12 4l9 7M5.5 9.5V20h13V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   jantares: '<path d="M7 2v9M4 2v5a3 3 0 0 0 6 0V2M7 11v11M17 2c-2 1-3 4-3 7h3v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -43,6 +44,7 @@ const TABS = [
   ['votacoes', 'Votações', 'Votações'],
   ['agenda', 'Agenda', 'Agenda dos jantares'],
   ['mapa', 'Mapa', 'Mapa das tascas'],
+  ['tasqueiros', 'Tasqueiros', 'Os tasqueiros'],
   ['grupo', 'Grupo', 'Grupo'],
 ];
 
@@ -60,7 +62,7 @@ async function loadMembers() {
   S.members = data ?? [];
 }
 async function loadRoster() {
-  const { data } = await sb.from('members').select('id, name, user_id, founder').order('name');
+  const { data } = await sb.from('members').select('id, name, user_id, founder, fav_starter, fav_soup, fav_main, fav_dessert, fav_drink').order('name');
   S.roster = data ?? [];
 }
 // 🏆 por ano: quem tem mais presenças (empates contam) e quem combinou o Tasco do ano vencedor
@@ -257,7 +259,7 @@ function renderShell() {
       `<button data-tab="${id}" class="${id === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${label}</button>`).join('')}</nav>`;
   $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderShell(); });
   if (S.map) { S.map.remove(); S.map = null; }
-  ({ agenda: viewAgenda, inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
+  ({ tasqueiros: viewTasqueiros, agenda: viewAgenda, inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
 }
 const $main = () => document.getElementById('main');
 
@@ -732,6 +734,58 @@ async function viewAgenda() {
     <p class="small" style="text-align:center;margin-top:14px">Toca num mês por marcar para criar o jantar. A agenda atualiza-se sozinha com os jantares novos.</p>`;
   main.querySelectorAll('[data-ay]').forEach(b => b.onclick = () => { S.agendaYear = +b.dataset.ay; viewAgenda(); });
   main.querySelectorAll('[data-new]').forEach(b => b.onclick = () => dinnerForm(null, `${b.dataset.new}-01`, viewAgenda));
+}
+
+// ---------- tasqueiros: gostos de cada um ----------
+const FAVS = [
+  ['fav_starter', 'Entrada', 'Pataniscas de bacalhau'],
+  ['fav_soup', 'Sopa', 'Caldo verde'],
+  ['fav_main', 'Prato principal', 'Rojões à minhota'],
+  ['fav_dessert', 'Sobremesa', 'Leite creme queimado'],
+  ['fav_drink', 'Bebida', 'Vinho verde tinto'],
+];
+const favCount = m => FAVS.filter(([k]) => m[k]).length;
+
+async function viewTasqueiros() {
+  const main = $main();
+  main.innerHTML = '<p class="empty">A carregar…</p>';
+  await Promise.all([loadRoster(), loadMembers()]);
+  const me = myMember();
+  const admin = S.profile.is_admin;
+  const others = S.roster.filter(m => m.id !== me?.id).sort((a, b) => (favCount(b) > 0) - (favCount(a) > 0) || a.name.localeCompare(b.name));
+  const filled = S.roster.filter(m => favCount(m) > 0).length;
+  const card = (m, mine) => `<div class="card tq ${mine ? 'mine' : ''}">
+    <div class="tq-head">${memberAvatar(m, 48)}<div><h2>${founderTag(m)}${founderTag(m) ? ' ' : ''}${esc(m.name)}</h2>
+      <div class="small">${mine ? 'Os teus gostos' : favCount(m) ? `${favCount(m)} de 5 preenchidos` : 'Ainda não preencheu'}</div></div></div>
+    ${favCount(m) || mine ? `<dl class="favs">${FAVS.map(([k, label]) => `<div><dt>${label}</dt><dd>${m[k] ? esc(m[k]) : '<span class="small">Por preencher</span>'}</dd></div>`).join('')}</dl>` : ''}
+    ${mine || admin ? `<button class="${mine ? 'btn' : 'link'}" data-fav="${m.id}" ${mine ? 'style="margin-top:12px"' : 'style="padding-left:0"'}>${mine ? (favCount(m) ? 'Editar os meus gostos' : 'Preencher os meus gostos') : 'Editar gostos'}</button>` : ''}
+  </div>`;
+  main.innerHTML = `
+    <p class="small" style="margin:0 0 12px">${filled} de ${S.roster.length} tasqueiros já escolheram os seus pratos de eleição.</p>
+    ${me ? card(me, true) : '<div class="card install"><h2>A tua conta não está ligada a um membro</h2><p class="small" style="margin:6px 0 0">Pede a um admin para a ligar no separador Grupo, para poderes escolher os teus gostos.</p></div>'}
+    <div class="tq-grid">${others.map(m => card(m, false)).join('')}</div>`;
+  main.querySelectorAll('[data-fav]').forEach(b => b.onclick = () => favForm(S.roster.find(m => m.id === +b.dataset.fav)));
+}
+
+function favForm(m) {
+  const mine = m.id === myMember()?.id;
+  openModal(`
+    <h1>${mine ? 'Os meus gostos' : 'Gostos de ' + esc(m.name)}</h1>
+    <p class="small" style="margin:-8px 0 16px">Um de cada. Podes deixar em branco o que não quiseres escolher.</p>
+    ${FAVS.map(([k, label, ex]) => `<label>${label}<input name="${k}" maxlength="60" value="${esc(m[k] ?? '')}" placeholder="Ex.: ${esc(ex)}"></label>`).join('')}
+    <button class="btn" id="save">Guardar</button>
+    <button type="button" class="btn ghost" id="cancel">Cancelar</button>`, f => {
+    f.querySelector('#cancel').onclick = closeModal;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      f.querySelector('#save').disabled = true;
+      const v = k => f[k].value;
+      const { error } = await sb.rpc('set_favorites', { p_member: m.id, p_starter: v('fav_starter'), p_soup: v('fav_soup'),
+        p_main: v('fav_main'), p_dessert: v('fav_dessert'), p_drink: v('fav_drink') });
+      if (error) { f.querySelector('#save').disabled = false; return toast(errMsg(error)); }
+      closeModal(); toast('Gostos guardados'); viewTasqueiros();
+    };
+  });
 }
 
 // ---------- grupo e admin ----------

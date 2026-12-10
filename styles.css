@@ -51,9 +51,9 @@ textarea { min-height: 80px; resize: vertical; }
 .top .sub { color: var(--rose); font-size: 13px; }
 main { padding: 16px 16px calc(150px + var(--bottom)); max-width: 720px; margin: 0 auto; }
 main.full { padding: 0; max-width: none; }
-nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: grid; grid-template-columns: repeat(6, 1fr);
+nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: grid; grid-template-columns: repeat(7, 1fr);
   background: #fff; border-top: 1px solid var(--line); padding-bottom: var(--bottom); }
-nav.tabs button { background: none; border: 0; padding: 8px 0 10px; color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer; }
+nav.tabs button { background: none; border: 0; padding: 8px 0 10px; color: var(--muted); font-size: 10px; font-weight: 600; cursor: pointer; }
 nav.tabs button svg { display: block; margin: 0 auto 3px; width: 24px; height: 24px; }
 nav.tabs button.on { color: var(--wine); }
 
@@ -220,3 +220,14 @@ dialog h1 { margin-bottom: 18px; }
   .dphotos { display: none; }
   .vf { display: inline-flex; }
 }
+
+/* Tasqueiros */
+.tq-head { display: flex; align-items: center; gap: 12px; }
+.tq.mine { border: 2px solid var(--wine); }
+.favs { margin: 12px 0 0; display: grid; gap: 8px; }
+.favs > div { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px; align-items: baseline; border-top: 1px solid var(--line); padding-top: 8px; }
+.favs dt { font-size: 13px; color: var(--muted); font-weight: 600; }
+.favs dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tq-grid { display: grid; gap: 0 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+nav.tabs button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 0; padding-right: 0; letter-spacing: -.02em; }
+@media (max-width: 420px) { nav.tabs button { font-size: 9.5px; } }
