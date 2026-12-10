@@ -30,6 +30,7 @@ const isStandalone = () => matchMedia('(display-mode: standalone)').matches || n
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
 const ICONS = {
+  agenda: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   inicio: '<path d="M3 11 12 4l9 7M5.5 9.5V20h13V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   jantares: '<path d="M7 2v9M4 2v5a3 3 0 0 0 6 0V2M7 11v11M17 2c-2 1-3 4-3 7h3v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   votacoes: '<path d="M4 20h16M7 16V9m5 7V4m5 12v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
@@ -40,6 +41,7 @@ const TABS = [
   ['inicio', 'Início', 'Os Tasqueiros'],
   ['jantares', 'Jantares', 'Jantares e presenças'],
   ['votacoes', 'Votações', 'Votações'],
+  ['agenda', 'Agenda', 'Agenda dos jantares'],
   ['mapa', 'Mapa', 'Mapa das tascas'],
   ['grupo', 'Grupo', 'Grupo'],
 ];
@@ -155,7 +157,7 @@ function renderShell() {
       `<button data-tab="${id}" class="${id === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${label}</button>`).join('')}</nav>`;
   $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderShell(); });
   if (S.map) { S.map.remove(); S.map = null; }
-  ({ inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
+  ({ agenda: viewAgenda, inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
 }
 const $main = () => document.getElementById('main');
 
@@ -314,11 +316,12 @@ async function viewDinners() {
   draw();
 }
 
-function dinnerForm(d) {
+function dinnerForm(d, presetIso = null, after = null) {
+  const done = () => { closeModal(); (after ?? viewDinners)(); };
   let coords = d?.lat != null ? { lat: d.lat, lng: d.lng } : null;
   openModal(`
     <h1>${d ? 'Editar jantar' : 'Novo jantar'}</h1>
-    <label>Data (DD/MM/AAAA)<input name="date" inputmode="numeric" value="${esc(shortDate(d?.dinner_date ?? todayIso()))}" required></label>
+    <label>Data (DD/MM/AAAA)<input name="date" inputmode="numeric" value="${esc(shortDate(d?.dinner_date ?? presetIso ?? todayIso()))}" required></label>
     <label>Restaurante<input name="restaurant" value="${esc(d?.restaurant)}" placeholder="Tasca do Zé" required></label>
     <label>Localidade ou morada<input name="city" value="${esc(d?.city)}" placeholder="Barcelos"></label>
     <button type="button" class="btn ghost" id="search"></button>
@@ -351,7 +354,7 @@ function dinnerForm(d) {
     };
     if (d) f.querySelector('#del').onclick = async () => {
       if (!confirm('Apagar este jantar? As presenças também são apagadas.')) return;
-      await sb.from('dinners').delete().eq('id', d.id); closeModal(); viewDinners();
+      await sb.from('dinners').delete().eq('id', d.id); done();
     };
     f.onsubmit = async e => {
       e.preventDefault();
@@ -366,7 +369,12 @@ function dinnerForm(d) {
                           : await sb.from('dinners').insert({ ...row, created_by: S.profile.id });
       f.querySelector('#save').disabled = false;
       if (error) return toast(errMsg(error));
-      closeModal(); viewDinners();
+      // Se o jantar tem um só local no mapa, a posição corrigida aqui passa também para esse local
+      if (d && coords && (coords.lat !== d.lat || coords.lng !== d.lng)) {
+        const { data: pl } = await sb.from('places').select('id').eq('dinner_id', d.id);
+        if (pl?.length === 1) await sb.from('places').update({ lat: coords.lat, lng: coords.lng, name: row.restaurant }).eq('id', pl[0].id);
+      }
+      done();
     };
   });
 }
@@ -476,28 +484,133 @@ function pollForm() {
 // ---------- mapa ----------
 async function viewMap() {
   const main = $main();
-  main.innerHTML = '<div id="map"></div>';
+  main.innerHTML = '<div id="map"></div><div id="mappanel" class="mappanel hidden"></div>';
   S.map = L.map('map').setView([39.6, -8.1], 6);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap' }).addTo(S.map);
-  const { data } = await sb.from('dinners').select('restaurant, city, lat, lng, dinner_date').order('dinner_date');
+  const [{ data: dn }, { data: pl }] = await Promise.all([
+    sb.from('dinners').select('id, restaurant, city, lat, lng, dinner_date, organizer_id').order('dinner_date'),
+    sb.from('places').select('id, dinner_id, position, name, city, lat, lng, notes').order('position'),
+    loadRoster(),
+  ]);
   if (!S.map) return;
+  const dinners = dn ?? [], places = pl ?? [];
+  const dById = new Map(dinners.map(d => [d.id, d]));
+  // Um ponto por local; jantares sem locais registados usam a posição do próprio jantar
+  const spots = [
+    ...places.map(p => ({ ...p, dinner: dById.get(p.dinner_id) })),
+    ...dinners.filter(d => !places.some(p => p.dinner_id === d.id)).map(d => ({ name: d.restaurant, city: d.city, lat: d.lat, lng: d.lng, dinner: d })),
+  ].filter(x => x.dinner);
   const by = new Map();
-  for (const d of (data ?? []).filter(d => d.lat != null && d.lng != null)) {
-    const k = `${d.restaurant.toLowerCase()}|${d.lat.toFixed(3)}|${d.lng.toFixed(3)}`;
-    const p = by.get(k) ?? { ...d, visits: [] };
-    p.visits.push(shortDate(d.dinner_date)); by.set(k, p);
+  for (const x of spots.filter(x => x.lat != null && x.lng != null)) {
+    const k = `${x.name.toLowerCase()}|${x.lat.toFixed(3)}|${x.lng.toFixed(3)}`;
+    const g = by.get(k) ?? { ...x, visits: [] };
+    const org = S.roster.find(m => m.id === x.dinner.organizer_id);
+    g.visits.push(`${monthYear(x.dinner.dinner_date)}${org ? ' · ' + org.name : ''}`); by.set(k, g);
   }
   const pts = [...by.values()];
-  document.getElementById('sub').textContent = `${pts.length} ${pts.length === 1 ? 'restaurante visitado' : 'restaurantes visitados'} · pontos maiores, mais visitas`;
+  const missing = spots.filter(x => x.id && (x.lat == null || x.lng == null));
+  document.getElementById('sub').textContent = `${pts.length} ${pts.length === 1 ? 'tasca no mapa' : 'tascas no mapa'} · pontos maiores, mais visitas`;
   const bounds = [];
-  for (const p of pts) {
-    L.circleMarker([p.lat, p.lng], { radius: 9 + Math.min(p.visits.length, 5) * 2, color: '#fff', weight: 2, fillColor: '#7A1F1F', fillOpacity: .9 })
-      .addTo(S.map).bindPopup(`<b>${esc(p.restaurant)}</b>${p.city ? '<br>' + esc(p.city) : ''}<br>${p.visits.map(esc).join('<br>')}`);
-    bounds.push([p.lat, p.lng]);
+  for (const g of pts) {
+    L.circleMarker([g.lat, g.lng], { radius: 9 + Math.min(g.visits.length, 5) * 2, color: '#fff', weight: 2, fillColor: '#7A1F1F', fillOpacity: .9 })
+      .addTo(S.map).bindPopup(`<b>${esc(g.name)}</b>${g.city ? '<br>' + esc(g.city) : ''}${g.notes ? '<br><i>' + esc(g.notes) + '</i>' : ''}<br>${g.visits.map(esc).join('<br>')}`);
+    bounds.push([g.lat, g.lng]);
   }
   if (bounds.length > 1) S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
   else if (bounds.length === 1) S.map.setView(bounds[0], 12);
   setTimeout(() => S.map?.invalidateSize(), 100);
+  if (S.profile.is_admin && missing.length) mapPanel(missing);
+}
+
+const monthYear = iso => { const [y, m] = iso.split('-'); return `${MONTHS[+m - 1]} ${y}`; };
+const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+async function geocode(q) {
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=pt,es&viewbox=-9.3,42.6,-7.6,40.8&q=${encodeURIComponent(q)}`;
+  const r = await fetch(url);
+  const j = await r.json();
+  return j[0] ? { lat: +j[0].lat, lng: +j[0].lon, label: j[0].display_name } : null;
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+function mapPanel(missing) {
+  const el = document.getElementById('mappanel');
+  el.classList.remove('hidden');
+  el.innerHTML = `<b>${missing.length} ${missing.length === 1 ? 'local sem posição' : 'locais sem posição'} no mapa</b>
+    <p class="small" style="margin:4px 0 10px">Só os admins veem isto. A procura usa o OpenStreetMap e demora cerca de 1 segundo por local.</p>
+    <button class="btn" id="geo">Localizar automaticamente</button>
+    <details style="margin-top:10px"><summary class="small" style="cursor:pointer">Ver lista e indicar à mão</summary>
+      <div class="results">${missing.map(x => `<button type="button" data-place="${x.id}">${esc(x.name)}<span class="small"> · ${esc(monthYear(x.dinner.dinner_date))}</span></button>`).join('')}</div>
+    </details>`;
+  el.querySelectorAll('[data-place]').forEach(b => b.onclick = async () => {
+    const x = missing.find(m => m.id === +b.dataset.place);
+    const q = prompt(`Onde fica "${x.name}"? Escreve a localidade ou a morada:`, x.city ?? '');
+    if (!q) return;
+    const hit = await geocode(`${x.name}, ${q}`) ?? await geocode(q);
+    if (!hit) return toast('Não encontrei. Experimenta só a localidade.');
+    await sb.from('places').update({ lat: hit.lat, lng: hit.lng, city: x.city ?? q }).eq('id', x.id);
+    toast('Local colocado no mapa'); renderShell();
+  });
+  document.getElementById('geo').onclick = async e => {
+    e.target.disabled = true;
+    let ok = 0;
+    for (const [i, x] of missing.entries()) {
+      e.target.textContent = `A procurar ${i + 1} de ${missing.length}…`;
+      const tries = [x.city ? `${x.name}, ${x.city}` : null, `${x.name}, Portugal`, x.name].filter(Boolean);
+      let hit = null;
+      for (const q of tries) { try { hit = await geocode(q); } catch {} await pause(1100); if (hit) break; }
+      if (hit) { await sb.from('places').update({ lat: hit.lat, lng: hit.lng }).eq('id', x.id); ok++; }
+    }
+    toast(`${ok} de ${missing.length} locais colocados no mapa`);
+    renderShell();
+  };
+}
+
+// ---------- agenda: todos os meses com organizador ----------
+async function viewAgenda() {
+  const main = $main();
+  main.innerHTML = '<p class="empty">A carregar…</p>';
+  const [{ data }] = await Promise.all([
+    sb.from('dinners').select('id, dinner_date, restaurant, city, organizer_id, created_by, lat, lng, notes').order('dinner_date'),
+    loadRoster(),
+  ]);
+  const dinners = data ?? [];
+  const now = new Date(), thisYear = now.getFullYear();
+  const years = [...new Set([...dinners.map(d => +d.dinner_date.slice(0, 4)), thisYear, thisYear + 1])].sort((a, b) => b - a);
+  if (!years.includes(S.agendaYear)) S.agendaYear = now.getMonth() === 11 ? thisYear + 1 : thisYear;
+  const y = S.agendaYear;
+  const today = todayIso();
+  const rows = MONTHS.map((name, i) => {
+    const ym = `${y}-${String(i + 1).padStart(2, '0')}`;
+    const list = dinners.filter(d => d.dinner_date.startsWith(ym));
+    const monthPast = ym < today.slice(0, 7);
+    return { name, ym, list, monthPast };
+  });
+  const planned = rows.filter(r => r.list.length).length;
+  const pill = (cls, txt) => `<span class="pill ${cls}">${txt}</span>`;
+  main.innerHTML = `
+    <div class="years">${years.map(v => `<button class="yr ${v === y ? 'on' : ''}" data-ay="${v}">${v}</button>`).join('')}</div>
+    <div class="card rank" style="margin-bottom:14px"><h2>${y}</h2>
+      <p style="margin:4px 0 0;color:var(--rose)">${planned} de 12 meses com jantar${y < thisYear ? '' : planned < 12 ? ` · faltam marcar ${12 - planned}` : ' · ano completo'}</p></div>
+    <div class="agenda">${rows.map(r => {
+      if (!r.list.length) return `<div class="ag-row ${r.monthPast ? 'muted' : ''}">
+        <div class="ag-m">${r.name}</div>
+        <div class="ag-b">${r.monthPast ? '<span class="small">Sem jantar registado</span>' : `<button class="link" data-new="${r.ym}" style="padding-left:0">+ Marcar jantar</button>`}</div>
+        ${pill(r.monthPast ? 'none' : 'open', r.monthPast ? 'Sem registo' : 'Por marcar')}</div>`;
+      return r.list.map(d => {
+        const org = S.roster.find(m => m.id === d.organizer_id);
+        const done = d.dinner_date <= today;
+        const placeholder = d.restaurant.startsWith('Jantar de ');
+        return `<div class="ag-row">
+          <div class="ag-m">${r.name}<div class="small">${done ? '' : esc(fmtDate(d.dinner_date).replace(/ de \d{4}$/, ''))}</div></div>
+          <div class="ag-b"><b>${placeholder ? '<span class="small">Restaurante por indicar</span>' : esc(d.restaurant)}</b>
+            <div class="small">${org ? `Organizado por ${founderTag(org)}${founderTag(org) ? ' ' : ''}${esc(org.name)}` : 'Organizador por indicar'}</div></div>
+          ${pill(done ? 'done' : 'plan', done ? 'Realizado' : 'Programado')}</div>`;
+      }).join('');
+    }).join('')}</div>
+    <p class="small" style="text-align:center;margin-top:14px">Toca num mês por marcar para criar o jantar. A agenda atualiza-se sozinha com os jantares novos.</p>`;
+  main.querySelectorAll('[data-ay]').forEach(b => b.onclick = () => { S.agendaYear = +b.dataset.ay; viewAgenda(); });
+  main.querySelectorAll('[data-new]').forEach(b => b.onclick = () => dinnerForm(null, `${b.dataset.new}-01`, viewAgenda));
 }
 
 // ---------- grupo e admin ----------
