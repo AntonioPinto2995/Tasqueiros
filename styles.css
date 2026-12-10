@@ -57,6 +57,11 @@ nav.tabs button { background: none; border: 0; padding: 8px 0 10px; color: var(-
 nav.tabs button svg { display: block; margin: 0 auto 3px; width: 24px; height: 24px; }
 nav.tabs button.on { color: var(--wine); }
 
+.years { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 12px; padding: 2px 16px 4px; scrollbar-width: none; }
+.years::-webkit-scrollbar { display: none; }
+.yr { flex: none; min-width: 72px; min-height: 44px; border-radius: 12px; border: 1.5px solid var(--line); background: #fff;
+  color: var(--ink); font-weight: 700; font-size: 16px; cursor: pointer; }
+.yr.on { background: var(--wine); border-color: var(--wine); color: #fff; }
 .year { font-size: 24px; font-weight: 800; margin: 18px 0 8px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .chip { border: 1.5px solid var(--line); background: #fff; color: var(--muted); border-radius: 20px; padding: 7px 12px;

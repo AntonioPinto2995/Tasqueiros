@@ -43,7 +43,7 @@ const TABS = [
 ];
 
 // ---------- estado ----------
-const S = { session: null, profile: null, tab: 'jantares', members: [], roster: [], map: null };
+const S = { session: null, profile: null, tab: 'jantares', members: [], roster: [], map: null, year: null };
 const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1] ?? null;
 
 async function loadProfile() {
@@ -157,16 +157,23 @@ async function viewDinners() {
   const here = (did, mid) => att.some(x => x.dinner_id === did && x.member_id === mid);
 
   const draw = () => {
-    const past = dinners.filter(x => x.dinner_date <= todayIso()).length;
-    const rank = S.roster.map(m => ({ m, n: att.filter(x => x.member_id === m.id).length })).sort((x, y) => y.n - x.n || x.m.name.localeCompare(y.m.name));
+    const years = [...new Set(dinners.map(x => x.dinner_date.slice(0, 4)))].sort().reverse();
+    if (!years.includes(S.year)) S.year = years.includes(String(new Date().getFullYear())) ? String(new Date().getFullYear()) : years[0];
+    const ofYear = dinners.filter(x => x.dinner_date.startsWith(S.year ?? ''));
+    const ids = new Set(ofYear.map(x => x.id));
+    const past = ofYear.filter(x => x.dinner_date <= todayIso()).length;
+    const rank = S.roster.map(m => ({ m, n: att.filter(x => x.member_id === m.id && ids.has(x.dinner_id)).length }))
+      .filter(r => r.n > 0).sort((x, y) => y.n - x.n || x.m.name.localeCompare(y.m.name));
     let html = '';
-    if (rank.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${rank.map(({ m, n }) =>
-      `<div class="rank-row"><span>${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')}</div>`;
+    if (years.length) html += `<div class="years" role="tablist">${years.map(y =>
+      `<button role="tab" aria-selected="${y === S.year}" class="yr ${y === S.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
+    if (years.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças em ${S.year} (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${
+      rank.length ? rank.map(({ m, n }) =>
+      `<div class="rank-row"><span>${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
+      : '<p style="margin:0;color:var(--rose)">Ainda sem presenças marcadas neste ano.</p>'}</div>`;
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
-    let year = '';
-    for (const x of dinners) {
-      const y = x.dinner_date.slice(0, 4);
-      if (y !== year) { year = y; html += `<div class="year">${y}</div>`; }
+    if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
+    for (const x of ofYear) {
       const canEdit = x.created_by === S.profile.id || S.profile.is_admin;
       html += `<div class="card">
         <div class="small">${esc(fmtDate(x.dinner_date))}</div>
@@ -180,6 +187,7 @@ async function viewDinners() {
     }
     main.innerHTML = html + '<button class="btn fab" id="add">+ Novo jantar</button>';
     main.querySelectorAll('.chip').forEach(b => b.onclick = () => toggle(+b.dataset.d, +b.dataset.u));
+    main.querySelectorAll('[data-year]').forEach(b => b.onclick = () => { S.year = b.dataset.year; draw(); window.scrollTo(0, 0); });
     main.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => dinnerForm(dinners.find(x => x.id === +b.dataset.edit)));
     document.getElementById('add').onclick = () => dinnerForm(null);
   };
