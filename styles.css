@@ -142,3 +142,9 @@ dialog h1 { margin-bottom: 18px; }
 }
 .home-title { font-size: clamp(28px, 7vw, 42px); line-height: 1.1; margin: 18px 0 8px; max-width: 14em; text-wrap: balance; }
 .home-sub { color: var(--rose); margin: 0; font-size: 17px; }
+
+/* Tasco do ano */
+.card.tasco { border: 2px solid #C9A227; background: linear-gradient(180deg, #FFF8E6 0%, #fff 60%); }
+.badge { display: inline-block; background: #C9A227; color: #2A1D17; font-weight: 800; font-size: 13px; border-radius: 8px; padding: 3px 8px; margin-bottom: 8px; }
+.winner { background: var(--wine); color: #fff; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; line-height: 1.4; }
+.winner .small { color: var(--rose); }

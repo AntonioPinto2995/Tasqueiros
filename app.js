@@ -61,6 +61,27 @@ async function loadRoster() {
   const { data } = await sb.from('members').select('id, name, user_id').order('name');
   S.roster = data ?? [];
 }
+// 🏆 por ano: quem tem mais presenças (empates contam) e quem combinou o Tasco do ano vencedor
+async function loadTrophies(dinners, att) {
+  const { data } = await sb.from('polls').select('year, winner_option_id, poll_options(id, dinner_id)')
+    .eq('kind', 'tasco_do_ano').not('winner_option_id', 'is', null);
+  const byYear = {};
+  const yearOf = new Map(dinners.map(d => [d.id, d.dinner_date.slice(0, 4)]));
+  const counts = {};
+  for (const a of att) { const y = yearOf.get(a.dinner_id); if (!y) continue; (counts[y] ??= {})[a.member_id] = (counts[y][a.member_id] ?? 0) + 1; }
+  for (const [y, c] of Object.entries(counts)) {
+    const top = Math.max(...Object.values(c));
+    for (const [mid, n] of Object.entries(c)) if (n === top) (byYear[y] ??= {})[mid] = ['Tasqueiro do ano'];
+  }
+  for (const p of data ?? []) {
+    const opt = p.poll_options.find(o => o.id === p.winner_option_id);
+    const org = dinners.find(d => d.id === opt?.dinner_id)?.organizer_id;
+    if (org) ((byYear[String(p.year)] ??= {})[org] ??= []).push('Tasco do ano');
+  }
+  return byYear; // { '2026': { memberId: ['Tasqueiro do ano', 'Tasco do ano'] } }
+}
+const trophyTag = list => list?.length ? `<span title="${esc(list.join(' e '))}">${'🏆'.repeat(list.length)}</span> ` : '';
+
 const myMember = () => S.roster.find(m => m.user_id === S.profile?.id);
 const nameOf = id => S.members.find(m => m.id === id)?.username ?? 'Alguém';
 
@@ -189,6 +210,7 @@ async function viewDinners() {
   ]);
   const dinners = d.data ?? [];
   let att = a.data ?? [];
+  const trophies = await loadTrophies(dinners, att);
   const here = (did, mid) => att.some(x => x.dinner_id === did && x.member_id === mid);
 
   const draw = () => {
@@ -198,13 +220,13 @@ async function viewDinners() {
     const ids = new Set(ofYear.map(x => x.id));
     const past = ofYear.filter(x => x.dinner_date <= todayIso()).length;
     const rank = S.roster.map(m => ({ m, n: att.filter(x => x.member_id === m.id && ids.has(x.dinner_id)).length }))
-      .filter(r => r.n > 0).sort((x, y) => y.n - x.n || x.m.name.localeCompare(y.m.name));
+      .filter(r => r.n > 0 || trophies[S.year]?.[r.m.id]).sort((x, y) => y.n - x.n || x.m.name.localeCompare(y.m.name));
     let html = '';
     if (years.length) html += `<div class="years" role="tablist">${years.map(y =>
       `<button role="tab" aria-selected="${y === S.year}" class="yr ${y === S.year ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
     if (years.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças em ${S.year} (${past} ${past === 1 ? 'jantar' : 'jantares'})</h2>${
       rank.length ? rank.map(({ m, n }) =>
-      `<div class="rank-row"><span>${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
+      `<div class="rank-row"><span>${trophyTag(trophies[S.year]?.[m.id])}${esc(m.name)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')
       : '<p style="margin:0;color:var(--rose)">Ainda sem presenças marcadas neste ano.</p>'}</div>`;
     if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
     if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
@@ -214,6 +236,7 @@ async function viewDinners() {
         <div class="small">${esc(fmtDate(x.dinner_date))}</div>
         <h2>${esc(x.restaurant)}</h2>
         ${x.city ? `<div class="small">${esc(x.city)}${x.lat == null ? ' · sem localização no mapa' : ''}</div>` : ''}
+        ${x.organizer_id ? `<div class="small">Combinado por ${esc(S.roster.find(m => m.id === x.organizer_id)?.name ?? '?')}</div>` : ''}
         ${x.notes ? `<p style="margin:6px 0 0">${esc(x.notes)}</p>` : ''}
         <div class="small" style="margin-top:8px">${att.filter(a => a.dinner_id === x.id).length} presentes</div>
         <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${esc(m.name)}</button>`).join('')}</div>
@@ -251,6 +274,8 @@ function dinnerForm(d) {
     <label>Localidade ou morada<input name="city" value="${esc(d?.city)}" placeholder="Barcelos"></label>
     <button type="button" class="btn ghost" id="search"></button>
     <div class="results" id="results" style="margin:8px 0 14px"></div>
+    <label>Quem combinou o jantar<select name="org" style="display:block;width:100%;margin-top:6px;padding:12px;font-size:16px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink)">
+      <option value="">Ninguém / não sei</option>${S.roster.map(m => `<option value="${m.id}" ${m.id === (d ? d.organizer_id : myMember()?.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
     <label>Notas<textarea name="notes" placeholder="O cabrito estava divinal">${esc(d?.notes)}</textarea></label>
     <button class="btn" id="save" value="save">Guardar</button>
     ${d ? '<button type="button" class="btn danger" id="del">Apagar jantar</button>' : ''}
@@ -284,7 +309,8 @@ function dinnerForm(d) {
       const iso = toIso(f.date.value);
       if (!iso) return toast('Data inválida. Usa DD/MM/AAAA.');
       const row = { dinner_date: iso, restaurant: f.restaurant.value.trim(), city: f.city.value.trim() || null,
-        notes: f.notes.value.trim() || null, lat: coords?.lat ?? null, lng: coords?.lng ?? null };
+        notes: f.notes.value.trim() || null, lat: coords?.lat ?? null, lng: coords?.lng ?? null,
+        organizer_id: f.org.value ? +f.org.value : null };
       if (!row.restaurant) return toast('Falta o restaurante.');
       f.querySelector('#save').disabled = true;
       const { error } = d ? await sb.from('dinners').update(row).eq('id', d.id)
@@ -300,11 +326,15 @@ function dinnerForm(d) {
 async function viewPolls() {
   const main = $main();
   main.innerHTML = '<p class="empty">A carregar…</p>';
-  const [{ data }] = await Promise.all([
-    sb.from('polls').select('id, question, closes_at, created_by, poll_options(id, label), votes(option_id, user_id)').order('created_at', { ascending: false }),
-    loadMembers(),
+  await sb.rpc('ensure_tasco_poll'); // em dezembro cria/atualiza o Tasco do ano
+  const [{ data }, { data: dn }] = await Promise.all([
+    sb.from('polls').select('id, question, closes_at, created_by, kind, year, winner_option_id, poll_options(id, label, dinner_id), votes(option_id, user_id)').order('created_at', { ascending: false }),
+    sb.from('dinners').select('id, dinner_date, organizer_id'),
+    loadMembers(), loadRoster(),
   ]);
-  const polls = data ?? [];
+  const polls = (data ?? []).sort((a, b) => (b.kind === 'tasco_do_ano' && !(b.closes_at && new Date(b.closes_at) < new Date())) - (a.kind === 'tasco_do_ano' && !(a.closes_at && new Date(a.closes_at) < new Date())));
+  const dinnerOf = id => (dn ?? []).find(x => x.id === id);
+  const monthName = iso => new Date(iso + 'T12:00').toLocaleDateString('pt-PT', { month: 'long' });
   let html = polls.length ? '' : '<p class="empty">Ainda não há votações. Cria a primeira!</p>';
   for (const p of polls) {
     const closed = p.closes_at && new Date(p.closes_at) < new Date();
@@ -312,18 +342,26 @@ async function viewPolls() {
     const mine = p.votes.find(v => v.user_id === S.profile.id)?.option_id;
     const canDel = p.created_by === S.profile.id || S.profile.is_admin;
     const when = p.closes_at ? (closed ? ' · fechada' : ` · fecha a ${new Date(p.closes_at).toLocaleDateString('pt-PT')}`) : '';
-    html += `<div class="card"><h2>${esc(p.question)}</h2>
-      <p class="small" style="margin:2px 0 12px">${esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
+    const tasco = p.kind === 'tasco_do_ano';
+    const win = p.poll_options.find(o => o.id === p.winner_option_id);
+    const winOrg = win && S.roster.find(m => m.id === dinnerOf(win.dinner_id)?.organizer_id);
+    html += `<div class="card ${tasco ? 'tasco' : ''}">${tasco ? '<div class="badge">🏆 Jantar de Natal</div>' : ''}<h2>${esc(p.question)}</h2>
+      <p class="small" style="margin:2px 0 12px">${tasco ? 'Votação automática' : esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
+      ${win ? `<div class="winner">🏆 <b>${esc(win.label)}</b> é o Tasco do ano ${p.year}${winOrg ? `<br><span class="small">Combinado por ${esc(winOrg.name)}, que ganha o troféu</span>` : '<br><span class="small">Este jantar não tem ninguém indicado em "Quem combinou".</span>'}</div>` : ''}
+      ${tasco && !p.poll_options.length ? '<p class="small">Ainda não há restaurantes deste ano registados. Preenche os jantares de janeiro a novembro e volta aqui.</p>' : ''}
       ${p.poll_options.sort((a, b) => a.id - b.id).map(o => {
         const voters = p.votes.filter(v => v.option_id === o.id);
         const pct = total ? Math.round(voters.length / total * 100) : 0;
         return `<button class="opt ${mine === o.id ? 'on' : ''}" data-p="${p.id}" data-o="${o.id}" ${closed ? 'disabled' : ''}>
           <span class="fill" style="width:${pct}%"></span>
-          <span class="row"><span>${mine === o.id ? '✓ ' : ''}${esc(o.label)}</span><span class="small">${pct}%</span></span>
+          <span class="row"><span>${mine === o.id ? '✓ ' : ''}${esc(o.label)}${tasco && dinnerOf(o.dinner_id) ? `<span class="small" style="font-weight:400"> · ${esc(monthName(dinnerOf(o.dinner_id).dinner_date))}</span>` : ''}</span><span class="small">${pct}%</span></span>
           ${voters.length ? `<span class="who small" style="display:block">${voters.map(v => esc(nameOf(v.user_id))).join(', ')}</span>` : ''}
         </button>`;
       }).join('')}
-      ${canDel ? `<button class="link red" data-del="${p.id}" style="padding-left:0">Apagar votação</button>` : ''}</div>`;
+      <div style="display:flex;flex-wrap:wrap;gap:4px 12px">
+      ${S.profile.is_admin && !closed ? `<button class="link" data-close="${p.id}" style="padding-left:0">Fechar votação</button>` : ''}
+      ${S.profile.is_admin && closed ? `<button class="link" data-reopen="${p.id}" style="padding-left:0">Reabrir</button>` : ''}
+      ${canDel && !tasco ? `<button class="link red" data-del="${p.id}" style="padding-left:0">Apagar votação</button>` : ''}</div></div>`;
   }
   main.innerHTML = html + '<button class="btn fab" id="add">+ Nova votação</button>';
   main.querySelectorAll('.opt').forEach(b => b.onclick = async () => {
@@ -336,6 +374,18 @@ async function viewPolls() {
       if (error) toast(errMsg(error));
     }
     viewPolls();
+  });
+  main.querySelectorAll('[data-close]').forEach(b => b.onclick = async () => {
+    const p = polls.find(x => x.id === +b.dataset.close);
+    if (!confirm(p.kind === 'tasco_do_ano' ? 'Fechar a votação do Tasco do ano? O restaurante com mais votos ganha e quem o combinou recebe o troféu.' : 'Fechar esta votação?')) return;
+    const { error } = await sb.rpc('close_poll', { p_poll: p.id });
+    if (error) return toast(error.message);
+    toast('Votação fechada'); viewPolls();
+  });
+  main.querySelectorAll('[data-reopen]').forEach(b => b.onclick = async () => {
+    if (!confirm('Reabrir esta votação? Se for o Tasco do ano, o troféu de quem combinou é retirado até fechar outra vez.')) return;
+    const { error } = await sb.rpc('reopen_poll', { p_poll: +b.dataset.reopen });
+    if (error) toast(error.message); viewPolls();
   });
   main.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     if (!confirm('Apagar esta votação?')) return;
