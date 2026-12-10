@@ -333,6 +333,7 @@ async function viewDinners() {
         <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${m.founder ? '⚜️ ' : ''}${esc(m.name)}</button>`).join('')}</div>
         <div style="display:flex;flex-wrap:wrap;gap:0 14px;margin-top:6px">
           ${canEdit ? `<button class="link" data-edit="${x.id}" style="padding-left:0">Editar</button>` : ''}
+          ${pics.length ? `<button class="link vf" data-vf="${x.id}" style="padding-left:0"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8h3l1.5-2h7L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg> Ver fotos (${pics.length})</button>` : ''}
           ${canPhoto ? `<label class="link" style="padding-left:0;margin:0;font-size:16px;display:inline-flex;align-items:center;cursor:pointer">+ Foto (${pics.length}/2)<input type="file" accept="image/*" class="hidden" data-addph="${x.id}"></label>` : ''}
         </div>
       </div>`;
@@ -347,24 +348,26 @@ async function viewDinners() {
       try { await uploadDinnerPhoto(+inp.dataset.addph, f); toast('Foto adicionada'); viewDinners(); }
       catch (e) { toast('Não foi possível enviar: ' + errMsg(e)); }
     });
-    main.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => {
-      const p = photos.find(x => x.id === +b.dataset.ph);
-      const dn = dinners.find(x => x.id === p.dinner_id);
-      openModal(`<div class="viewer"><img src="${esc(p.url)}" alt="Foto do jantar"></div>
-        <p style="margin:12px 0"><b>${esc(dn.restaurant)}</b><br><span class="small">${esc(fmtDate(dn.dinner_date))}</span></p>
-        ${S.profile.is_admin ? '<button type="button" class="btn danger" id="phdel">Apagar foto</button>' : ''}
-        <button type="button" class="btn ghost" id="phclose">Fechar</button>`, f => {
+    const gallery = (dinnerId, firstId) => {
+      const dn = dinners.find(x => x.id === dinnerId);
+      const list = photos.filter(p => p.dinner_id === dinnerId).sort((a, b) => (b.id === firstId) - (a.id === firstId));
+      openModal(`<p style="margin:0 0 12px"><b>${esc(dn.restaurant)}</b><br><span class="small">${esc(fmtDate(dn.dinner_date))}</span></p>
+        ${list.map(p => `<div class="viewer">${safeImg(p.url) ? `<img src="${esc(p.url)}" alt="Foto do jantar">` : ''}
+          ${S.profile.is_admin ? `<button type="button" class="link red" data-phdel="${p.id}" style="padding:8px 0 0">Apagar esta foto</button>` : ''}</div>`).join('')}
+        <button type="button" class="btn ghost" id="phclose" style="margin-top:6px">Fechar</button>`, f => {
         f.querySelector('#phclose').onclick = closeModal;
-        const del = f.querySelector('#phdel');
-        if (del) del.onclick = async () => {
+        f.querySelectorAll('[data-phdel]').forEach(b => b.onclick = async () => {
+          const p = list.find(x => x.id === +b.dataset.phdel);
           if (!confirm('Apagar esta foto do jantar?')) return;
           await sb.storage.from('dinner-photos').remove([p.path]);
           const { error } = await sb.from('dinner_photos').delete().eq('id', p.id);
           if (error) return toast(errMsg(error));
           closeModal(); viewDinners();
-        };
+        });
       });
-    });
+    };
+    main.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => { const p = photos.find(x => x.id === +b.dataset.ph); gallery(p.dinner_id, p.id); });
+    main.querySelectorAll('[data-vf]').forEach(b => b.onclick = () => gallery(+b.dataset.vf));
     document.getElementById('add').onclick = () => dinnerForm(null);
   };
 
