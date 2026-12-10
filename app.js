@@ -167,10 +167,23 @@ const closeModal = () => $modal.close();
 $modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
 
 // ---------- início ----------
+// Vídeo do Início (YouTube Short) e a frase que tapa o texto original entre os segundos 7 e 9
+const HOME_VIDEO = { id: 'lmDyAZNGQWs', overlayFrom: 6.8, overlayTo: 9.3 };
+let ytApi;
+const loadYT = () => ytApi ??= new Promise((resolve, reject) => {
+  if (window.YT?.Player) return resolve(window.YT);
+  window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = reject;
+  document.head.appendChild(s);
+});
+
 function viewHome() {
   $main().innerHTML = `
   <section class="home">
-    <svg class="pour" viewBox="0 0 320 340" role="img" aria-label="Garrafa de vinho a servir um copo">
+    <div class="clip">
+      <div class="fallback"><svg class="pour" viewBox="0 0 320 340" role="img" aria-label="Garrafa de vinho a servir um copo">
       <defs>
         <clipPath id="bowl"><path d="M112 196 h96 c0 46 -20 72 -48 72 s-48 -26 -48 -72z"/></clipPath>
         <linearGradient id="glassG" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".32"/><stop offset=".5" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity=".24"/></linearGradient>
@@ -193,10 +206,45 @@ function viewHome() {
       <path d="M112 196 h96 c0 46 -20 72 -48 72 s-48 -26 -48 -72z" fill="url(#glassG)" stroke="#fff" stroke-width="3" stroke-opacity=".9"/>
       <path d="M160 268 v40" stroke="#fff" stroke-width="4" stroke-opacity=".9"/>
       <path d="M128 314 h64" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-opacity=".9"/>
-    </svg>
+    </svg></div>
+      <div class="vid hidden"><div id="yt"></div>
+        <div class="overlay hidden" id="ov"><span>UM JANTAR NORMAL<br>DOS TASQUEIROS!</span></div>
+      </div>
+    </div>
     <h1 class="home-title">Bem-vindo ao melhor grupo das tascas</h1>
     <p class="home-sub">Olá, ${esc(S.profile.username)}. A mesa está posta.</p>
   </section>`;
+  startHomeVideo();
+}
+
+async function startHomeVideo() {
+  let YT;
+  try { YT = await Promise.race([loadYT(), new Promise((_, r) => setTimeout(r, 8000))]); } catch { return; }
+  const host = document.getElementById('yt');
+  if (!host || S.tab !== 'inicio') return;
+  const vid = host.parentElement, ov = document.getElementById('ov');
+  let timer;
+  const player = new YT.Player('yt', {
+    videoId: HOME_VIDEO.id,
+    playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, modestbranding: 1, disablekb: 1, fs: 0, iv_load_policy: 3, loop: 1, playlist: HOME_VIDEO.id },
+    events: {
+      onReady: e => { e.target.mute(); e.target.playVideo(); },
+      onStateChange: e => {
+        if (e.data === YT.PlayerState.PLAYING) {
+          vid.classList.remove('hidden');
+          vid.previousElementSibling?.remove();
+          clearInterval(timer);
+          timer = setInterval(() => {
+            if (!document.body.contains(ov)) { clearInterval(timer); try { player.destroy(); } catch {} return; }
+            const t = player.getCurrentTime?.() ?? 0;
+            ov.classList.toggle('hidden', !(t >= HOME_VIDEO.overlayFrom && t <= HOME_VIDEO.overlayTo));
+          }, 100);
+        }
+        if (e.data === YT.PlayerState.ENDED) { e.target.seekTo(0); e.target.playVideo(); }
+      },
+      onError: () => clearInterval(timer),
+    },
+  });
 }
 
 // ---------- jantares e presenças ----------
