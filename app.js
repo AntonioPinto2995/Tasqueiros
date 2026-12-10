@@ -152,6 +152,25 @@ function cropPhoto(file) {
   });
 }
 
+// Foto de jantar: reduz para no máximo 1600 px no lado maior e envia (só admins)
+async function uploadDinnerPhoto(dinnerId, file) {
+  const src = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error('formato de imagem não suportado')); i.src = src; });
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .82));
+    const path = `${dinnerId}/${Date.now()}.jpg`;
+    const { error } = await sb.storage.from('dinner-photos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+    if (error) throw error;
+    const url = sb.storage.from('dinner-photos').getPublicUrl(path).data.publicUrl;
+    const { error: e2 } = await sb.from('dinner_photos').insert({ dinner_id: dinnerId, path, url, created_by: S.profile.id });
+    if (e2) { await sb.storage.from('dinner-photos').remove([path]); throw e2; }
+  } finally { URL.revokeObjectURL(src); }
+}
+
 // Envia a foto já recortada para o Supabase Storage
 async function uploadAvatar(blob) {
   const path = `${S.profile.id}/avatar.jpg`;
@@ -270,12 +289,14 @@ function viewHome() {
 async function viewDinners() {
   const main = $main();
   main.innerHTML = '<p class="empty">A carregar…</p>';
-  const [d, a] = await Promise.all([
+  const [d, a, ph] = await Promise.all([
     sb.from('dinners').select('*').order('dinner_date', { ascending: false }),
     sb.from('attendance').select('dinner_id, member_id'),
+    sb.from('dinner_photos').select('id, dinner_id, path, url').order('created_at'),
     loadRoster(), loadMembers(),
   ]);
   const dinners = d.data ?? [];
+  const photos = ph.data ?? [];
   let att = a.data ?? [];
   const trophies = await loadTrophies(dinners, att);
   const here = (did, mid) => att.some(x => x.dinner_id === did && x.member_id === mid);
@@ -299,7 +320,10 @@ async function viewDinners() {
     if (ofYear.length) html += `<div class="year">Jantares de ${S.year}</div>`;
     for (const x of ofYear) {
       const canEdit = x.created_by === S.profile.id || S.profile.is_admin;
+      const pics = photos.filter(p => p.dinner_id === x.id);
+      const canPhoto = S.profile.is_admin && x.dinner_date <= todayIso() && pics.length < 2;
       html += `<div class="card">
+        ${pics.length ? `<div class="dphotos n${pics.length}">${pics.map(p => safeImg(p.url) ? `<button class="dphoto" data-ph="${p.id}" aria-label="Ver foto"><img src="${esc(p.url)}" alt="" loading="lazy"></button>` : '').join('')}</div>` : ''}
         <div class="small">${esc(fmtDate(x.dinner_date))}</div>
         <h2>${esc(x.restaurant)}</h2>
         ${x.city ? `<div class="small">${esc(x.city)}${x.lat == null ? ' · sem localização no mapa' : ''}</div>` : ''}
@@ -307,13 +331,40 @@ async function viewDinners() {
         ${x.notes ? `<p style="margin:6px 0 0">${esc(x.notes)}</p>` : ''}
         <div class="small" style="margin-top:8px">${att.filter(a => a.dinner_id === x.id).length} presentes</div>
         <div class="chips">${S.roster.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${m.founder ? '⚜️ ' : ''}${esc(m.name)}</button>`).join('')}</div>
-        ${canEdit ? `<button class="link" data-edit="${x.id}" style="margin-top:6px;padding-left:0">Editar</button>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:0 14px;margin-top:6px">
+          ${canEdit ? `<button class="link" data-edit="${x.id}" style="padding-left:0">Editar</button>` : ''}
+          ${canPhoto ? `<label class="link" style="padding-left:0;margin:0;font-size:16px;display:inline-flex;align-items:center;cursor:pointer">+ Foto (${pics.length}/2)<input type="file" accept="image/*" class="hidden" data-addph="${x.id}"></label>` : ''}
+        </div>
       </div>`;
     }
     main.innerHTML = html + '<button class="btn fab" id="add">+ Novo jantar</button>';
     main.querySelectorAll('.chip').forEach(b => b.onclick = () => toggle(+b.dataset.d, +b.dataset.u));
     main.querySelectorAll('[data-year]').forEach(b => b.onclick = () => { S.year = b.dataset.year; draw(); window.scrollTo(0, 0); });
     main.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => dinnerForm(dinners.find(x => x.id === +b.dataset.edit)));
+    main.querySelectorAll('[data-addph]').forEach(inp => inp.onchange = async () => {
+      const f = inp.files?.[0]; inp.value = ''; if (!f) return;
+      toast('A enviar a foto…');
+      try { await uploadDinnerPhoto(+inp.dataset.addph, f); toast('Foto adicionada'); viewDinners(); }
+      catch (e) { toast('Não foi possível enviar: ' + errMsg(e)); }
+    });
+    main.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => {
+      const p = photos.find(x => x.id === +b.dataset.ph);
+      const dn = dinners.find(x => x.id === p.dinner_id);
+      openModal(`<div class="viewer"><img src="${esc(p.url)}" alt="Foto do jantar"></div>
+        <p style="margin:12px 0"><b>${esc(dn.restaurant)}</b><br><span class="small">${esc(fmtDate(dn.dinner_date))}</span></p>
+        ${S.profile.is_admin ? '<button type="button" class="btn danger" id="phdel">Apagar foto</button>' : ''}
+        <button type="button" class="btn ghost" id="phclose">Fechar</button>`, f => {
+        f.querySelector('#phclose').onclick = closeModal;
+        const del = f.querySelector('#phdel');
+        if (del) del.onclick = async () => {
+          if (!confirm('Apagar esta foto do jantar?')) return;
+          await sb.storage.from('dinner-photos').remove([p.path]);
+          const { error } = await sb.from('dinner_photos').delete().eq('id', p.id);
+          if (error) return toast(errMsg(error));
+          closeModal(); viewDinners();
+        };
+      });
+    });
     document.getElementById('add').onclick = () => dinnerForm(null);
   };
 
