@@ -1,0 +1,429 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+const $app = document.getElementById('app');
+const $modal = document.getElementById('modal');
+
+// ---------- utilidades ----------
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const toAuthEmail = id => { const v = id.trim().toLowerCase(); return v.includes('@') ? v : `${v}@users.tasqueiros.app`; };
+const errMsg = e => {
+  const m = e?.message ?? String(e);
+  if (m.includes('Invalid login')) return 'Utilizador ou palavra-passe errados.';
+  if (m.includes('already registered')) return 'Esse utilizador já existe.';
+  if (m.includes('Database error saving new user')) return 'Convite expirado ou cancelado, ou nome já em uso.';
+  return m;
+};
+const fmtDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('pt-PT', { day: 'numeric', month: 'long', year: 'numeric' }); };
+const shortDate = iso => iso.split('-').reverse().join('/');
+const toIso = v => {
+  const m = v.trim().match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+  if (!m) return null;
+  const iso = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return isNaN(new Date(iso).getTime()) ? null : iso;
+};
+const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+let toastT;
+const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+
+const ICONS = {
+  jantares: '<path d="M7 2v9M4 2v5a3 3 0 0 0 6 0V2M7 11v11M17 2c-2 1-3 4-3 7h3v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  votacoes: '<path d="M4 20h16M7 16V9m5 7V4m5 12v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  mapa: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/>',
+  grupo: '<circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+};
+const TABS = [
+  ['jantares', 'Jantares', 'Jantares e presenças'],
+  ['votacoes', 'Votações', 'Votações'],
+  ['mapa', 'Mapa', 'Mapa das tascas'],
+  ['grupo', 'Grupo', 'Grupo'],
+];
+
+// ---------- estado ----------
+const S = { session: null, profile: null, tab: 'jantares', members: [], map: null };
+const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1] ?? null;
+
+async function loadProfile() {
+  if (!S.session) { S.profile = null; return; }
+  const { data } = await sb.from('profiles').select('id, username, is_admin').eq('id', S.session.user.id).single();
+  S.profile = data ?? null;
+}
+async function loadMembers() {
+  const { data } = await sb.from('profiles').select('id, username, is_admin').order('username');
+  S.members = data ?? [];
+}
+const nameOf = id => S.members.find(m => m.id === id)?.username ?? 'Alguém';
+
+// ---------- entrada ----------
+function renderLogin(error = '') {
+  $app.innerHTML = `
+  <div class="auth">
+    <div class="auth-head"><img src="icons/icon-192.png" alt=""><h1>Os Tasqueiros</h1><p>Um jantar por mês, desde sempre.</p></div>
+    <form class="card" id="f">
+      ${error ? `<p class="err">${esc(error)}</p>` : ''}
+      <label>Email ou nome de utilizador<input name="u" autocomplete="username" autocapitalize="none" autocorrect="off" required></label>
+      <label>Palavra-passe<input name="p" type="password" autocomplete="current-password" required></label>
+      <button class="btn">Entrar</button>
+      <p class="small" style="text-align:center;margin:16px 0 0">Ainda não tens conta? Pede um link de convite a um admin do grupo.</p>
+    </form>
+  </div>`;
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target); const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: toAuthEmail(fd.get('u')), password: fd.get('p') });
+    btn.disabled = false;
+    if (error) renderLogin(errMsg(error));
+  };
+}
+
+async function renderSignup(token, error = '') {
+  $app.innerHTML = `<div class="auth"><div class="auth-head"><h1>Bem-vindo à tasca</h1><p>Foste convidado para Os Tasqueiros.</p></div><div class="card" id="c"><div class="spinner" style="margin:auto;border-color:#ddd;border-top-color:var(--wine)"></div></div></div>`;
+  const { data: ok } = await sb.rpc('check_invite', { p_token: token });
+  const c = document.getElementById('c');
+  if (!ok) {
+    c.innerHTML = `<p class="err">Este convite expirou ou foi cancelado. Pede um novo a um admin.</p><button class="btn ghost" id="back">Ir para o login</button>`;
+    document.getElementById('back').onclick = () => { history.replaceState(null, '', location.pathname); renderLogin(); };
+    return;
+  }
+  c.outerHTML = `
+    <form class="card" id="f">
+      ${error ? `<p class="err">${esc(error)}</p>` : ''}
+      <label>Email ou nome de utilizador<input name="u" autocomplete="username" autocapitalize="none" autocorrect="off" required></label>
+      <label>Palavra-passe<input name="p" type="password" autocomplete="new-password" required></label>
+      <label>Repetir palavra-passe<input name="p2" type="password" autocomplete="new-password" required></label>
+      <button class="btn">Criar conta</button>
+      <button type="button" class="btn ghost" id="back">Já tenho conta</button>
+    </form>`;
+  document.getElementById('back').onclick = () => { history.replaceState(null, '', location.pathname); renderLogin(); };
+  document.getElementById('f').onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = fd.get('u').trim(), p = fd.get('p');
+    let err = '';
+    if (name.length < 3) err = 'O utilizador precisa de pelo menos 3 caracteres.';
+    else if (!/^[\w.@+-]+$/.test(name)) err = 'Usa só letras, números e . _ - @';
+    else if (p.length < 6) err = 'A palavra-passe precisa de pelo menos 6 caracteres.';
+    else if (p !== fd.get('p2')) err = 'As palavras-passe não coincidem.';
+    if (err) return renderSignup(token, err);
+    e.target.querySelector('.btn').disabled = true;
+    const { error } = await sb.auth.signUp({ email: toAuthEmail(name), password: p, options: { data: { username: name, invite_token: token } } });
+    if (error) return renderSignup(token, errMsg(error));
+    history.replaceState(null, '', location.pathname);
+  };
+}
+
+// ---------- estrutura ----------
+function renderShell() {
+  const [, , title] = TABS.find(t => t[0] === S.tab);
+  $app.innerHTML = `
+    <header class="top"><h1>${esc(title)}</h1><div class="sub" id="sub"></div></header>
+    <main id="main" class="${S.tab === 'mapa' ? 'full' : ''}"></main>
+    <nav class="tabs">${TABS.map(([id, label]) =>
+      `<button data-tab="${id}" class="${id === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${label}</button>`).join('')}</nav>`;
+  $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderShell(); });
+  if (S.map) { S.map.remove(); S.map = null; }
+  ({ jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
+}
+const $main = () => document.getElementById('main');
+
+function openModal(html, bind) {
+  $modal.innerHTML = `<form method="dialog">${html}</form>`;
+  bind($modal.querySelector('form'));
+  $modal.showModal();
+}
+const closeModal = () => $modal.close();
+$modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
+
+// ---------- jantares e presenças ----------
+async function viewDinners() {
+  const main = $main();
+  main.innerHTML = '<p class="empty">A carregar…</p>';
+  const [d, a] = await Promise.all([
+    sb.from('dinners').select('*').order('dinner_date', { ascending: false }),
+    sb.from('attendance').select('dinner_id, user_id'),
+    loadMembers(),
+  ]);
+  const dinners = d.data ?? [];
+  let att = a.data ?? [];
+  const here = (did, uid) => att.some(x => x.dinner_id === did && x.user_id === uid);
+
+  const draw = () => {
+    const past = dinners.filter(x => x.dinner_date <= todayIso()).length;
+    const rank = S.members.map(m => ({ m, n: att.filter(x => x.user_id === m.id).length })).sort((x, y) => y.n - x.n);
+    let html = '';
+    if (rank.length) html += `<div class="card rank"><h2 style="margin-bottom:8px">Presenças</h2>${rank.map(({ m, n }) =>
+      `<div class="rank-row"><span>${esc(m.username)}</span><div class="bar"><i style="width:${past ? Math.min(100, n / past * 100) : 0}%"></i></div><b>${n}</b></div>`).join('')}</div>`;
+    if (!dinners.length) html += '<p class="empty">Ainda não há jantares registados.</p>';
+    let year = '';
+    for (const x of dinners) {
+      const y = x.dinner_date.slice(0, 4);
+      if (y !== year) { year = y; html += `<div class="year">${y}</div>`; }
+      const canEdit = x.created_by === S.profile.id || S.profile.is_admin;
+      html += `<div class="card">
+        <div class="small">${esc(fmtDate(x.dinner_date))}</div>
+        <h2>${esc(x.restaurant)}</h2>
+        ${x.city ? `<div class="small">${esc(x.city)}${x.lat == null ? ' · sem localização no mapa' : ''}</div>` : ''}
+        ${x.notes ? `<p style="margin:6px 0 0">${esc(x.notes)}</p>` : ''}
+        <div class="chips">${S.members.map(m => `<button class="chip ${here(x.id, m.id) ? 'on' : ''}" data-d="${x.id}" data-u="${m.id}">${here(x.id, m.id) ? '✓ ' : ''}${esc(m.username)}</button>`).join('')}</div>
+        ${canEdit ? `<button class="link" data-edit="${x.id}" style="margin-top:6px;padding-left:0">Editar</button>` : ''}
+      </div>`;
+    }
+    main.innerHTML = html + '<button class="btn fab" id="add">+ Novo jantar</button>';
+    main.querySelectorAll('.chip').forEach(b => b.onclick = () => toggle(+b.dataset.d, b.dataset.u));
+    main.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => dinnerForm(dinners.find(x => x.id === +b.dataset.edit)));
+    document.getElementById('add').onclick = () => dinnerForm(null);
+  };
+
+  const toggle = async (did, uid) => {
+    if (uid !== S.profile.id && !S.profile.is_admin) return toast('Só podes marcar a tua presença. Um admin pode marcar os outros.');
+    const on = here(did, uid);
+    att = on ? att.filter(x => !(x.dinner_id === did && x.user_id === uid)) : [...att, { dinner_id: did, user_id: uid }];
+    draw();
+    const { error } = on
+      ? await sb.from('attendance').delete().eq('dinner_id', did).eq('user_id', uid)
+      : await sb.from('attendance').insert({ dinner_id: did, user_id: uid });
+    if (error) { toast(errMsg(error)); viewDinners(); }
+  };
+  draw();
+}
+
+function dinnerForm(d) {
+  let coords = d?.lat != null ? { lat: d.lat, lng: d.lng } : null;
+  openModal(`
+    <h1>${d ? 'Editar jantar' : 'Novo jantar'}</h1>
+    <label>Data (DD/MM/AAAA)<input name="date" inputmode="numeric" value="${esc(shortDate(d?.dinner_date ?? todayIso()))}" required></label>
+    <label>Restaurante<input name="restaurant" value="${esc(d?.restaurant)}" placeholder="Tasca do Zé" required></label>
+    <label>Localidade ou morada<input name="city" value="${esc(d?.city)}" placeholder="Barcelos"></label>
+    <button type="button" class="btn ghost" id="search"></button>
+    <div class="results" id="results" style="margin:8px 0 14px"></div>
+    <label>Notas<textarea name="notes" placeholder="O cabrito estava divinal">${esc(d?.notes)}</textarea></label>
+    <button class="btn" id="save" value="save">Guardar</button>
+    ${d ? '<button type="button" class="btn danger" id="del">Apagar jantar</button>' : ''}
+    <button type="button" class="btn ghost" id="cancel">Cancelar</button>
+    <p class="small">Pesquisa de localização: © contribuidores OpenStreetMap.</p>`, f => {
+    const sBtn = f.querySelector('#search');
+    const label = () => sBtn.textContent = coords ? 'Localização definida (procurar de novo)' : 'Procurar localização no mapa';
+    label();
+    f.querySelector('#cancel').onclick = closeModal;
+    sBtn.onclick = async () => {
+      const q = [f.restaurant.value, f.city.value].filter(Boolean).join(', ');
+      if (!q) return;
+      const box = f.querySelector('#results');
+      box.innerHTML = '<p class="small">A procurar…</p>';
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&countrycodes=pt&limit=5&q=${encodeURIComponent(q)}`);
+        const list = await r.json();
+        if (!list.length) { box.innerHTML = '<p class="small">Nada encontrado. Experimenta só a localidade (ex: Barcelos).</p>'; return; }
+        box.innerHTML = list.map((p, i) => `<button type="button" data-i="${i}">${esc(p.display_name)}</button>`).join('');
+        box.querySelectorAll('button').forEach(b => b.onclick = () => {
+          const p = list[+b.dataset.i]; coords = { lat: +p.lat, lng: +p.lon }; box.innerHTML = ''; label(); toast('Localização definida');
+        });
+      } catch { box.innerHTML = '<p class="small">Sem ligação para procurar a localização.</p>'; }
+    };
+    if (d) f.querySelector('#del').onclick = async () => {
+      if (!confirm('Apagar este jantar? As presenças também são apagadas.')) return;
+      await sb.from('dinners').delete().eq('id', d.id); closeModal(); viewDinners();
+    };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const iso = toIso(f.date.value);
+      if (!iso) return toast('Data inválida. Usa DD/MM/AAAA.');
+      const row = { dinner_date: iso, restaurant: f.restaurant.value.trim(), city: f.city.value.trim() || null,
+        notes: f.notes.value.trim() || null, lat: coords?.lat ?? null, lng: coords?.lng ?? null };
+      if (!row.restaurant) return toast('Falta o restaurante.');
+      f.querySelector('#save').disabled = true;
+      const { error } = d ? await sb.from('dinners').update(row).eq('id', d.id)
+                          : await sb.from('dinners').insert({ ...row, created_by: S.profile.id });
+      f.querySelector('#save').disabled = false;
+      if (error) return toast(errMsg(error));
+      closeModal(); viewDinners();
+    };
+  });
+}
+
+// ---------- votações ----------
+async function viewPolls() {
+  const main = $main();
+  main.innerHTML = '<p class="empty">A carregar…</p>';
+  const [{ data }] = await Promise.all([
+    sb.from('polls').select('id, question, closes_at, created_by, poll_options(id, label), votes(option_id, user_id)').order('created_at', { ascending: false }),
+    loadMembers(),
+  ]);
+  const polls = data ?? [];
+  let html = polls.length ? '' : '<p class="empty">Ainda não há votações. Cria a primeira!</p>';
+  for (const p of polls) {
+    const closed = p.closes_at && new Date(p.closes_at) < new Date();
+    const total = p.votes.length;
+    const mine = p.votes.find(v => v.user_id === S.profile.id)?.option_id;
+    const canDel = p.created_by === S.profile.id || S.profile.is_admin;
+    const when = p.closes_at ? (closed ? ' · fechada' : ` · fecha a ${new Date(p.closes_at).toLocaleDateString('pt-PT')}`) : '';
+    html += `<div class="card"><h2>${esc(p.question)}</h2>
+      <p class="small" style="margin:2px 0 12px">${esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
+      ${p.poll_options.sort((a, b) => a.id - b.id).map(o => {
+        const voters = p.votes.filter(v => v.option_id === o.id);
+        const pct = total ? Math.round(voters.length / total * 100) : 0;
+        return `<button class="opt ${mine === o.id ? 'on' : ''}" data-p="${p.id}" data-o="${o.id}" ${closed ? 'disabled' : ''}>
+          <span class="fill" style="width:${pct}%"></span>
+          <span class="row"><span>${mine === o.id ? '✓ ' : ''}${esc(o.label)}</span><span class="small">${pct}%</span></span>
+          ${voters.length ? `<span class="who small" style="display:block">${voters.map(v => esc(nameOf(v.user_id))).join(', ')}</span>` : ''}
+        </button>`;
+      }).join('')}
+      ${canDel ? `<button class="link red" data-del="${p.id}" style="padding-left:0">Apagar votação</button>` : ''}</div>`;
+  }
+  main.innerHTML = html + '<button class="btn fab" id="add">+ Nova votação</button>';
+  main.querySelectorAll('.opt').forEach(b => b.onclick = async () => {
+    const pid = +b.dataset.p, oid = +b.dataset.o;
+    const mine = polls.find(p => p.id === pid).votes.find(v => v.user_id === S.profile.id);
+    b.disabled = true;
+    if (mine) await sb.from('votes').delete().eq('poll_id', pid).eq('user_id', S.profile.id);
+    if (mine?.option_id !== oid) {
+      const { error } = await sb.from('votes').insert({ poll_id: pid, option_id: oid, user_id: S.profile.id });
+      if (error) toast(errMsg(error));
+    }
+    viewPolls();
+  });
+  main.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm('Apagar esta votação?')) return;
+    await sb.from('polls').delete().eq('id', +b.dataset.del); viewPolls();
+  });
+  document.getElementById('add').onclick = pollForm;
+}
+
+function pollForm() {
+  openModal(`
+    <h1>Nova votação</h1>
+    <label>Pergunta<input name="q" placeholder="Onde vamos em janeiro?" required></label>
+    <div id="opts"></div>
+    <button type="button" class="btn ghost" id="more" style="margin-bottom:14px">+ Adicionar opção</button>
+    <label>Fecha daqui a quantos dias? (vazio = sem prazo)<input name="days" inputmode="numeric"></label>
+    <button class="btn" id="save">Criar votação</button>
+    <button type="button" class="btn ghost" id="cancel">Cancelar</button>`, f => {
+    const opts = f.querySelector('#opts');
+    const add = () => { const n = opts.children.length + 1; opts.insertAdjacentHTML('beforeend', `<label>Opção ${n}<input name="o"></label>`); };
+    add(); add();
+    f.querySelector('#more').onclick = add;
+    f.querySelector('#cancel').onclick = closeModal;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const q = f.q.value.trim();
+      const options = [...f.querySelectorAll('[name=o]')].map(i => i.value.trim()).filter(Boolean);
+      if (!q || options.length < 2) return toast('Escreve a pergunta e pelo menos 2 opções.');
+      const days = parseInt(f.days.value, 10);
+      f.querySelector('#save').disabled = true;
+      const { data, error } = await sb.from('polls').insert({ question: q, created_by: S.profile.id,
+        closes_at: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null }).select('id').single();
+      if (!error) await sb.from('poll_options').insert(options.map(label => ({ poll_id: data.id, label })));
+      if (error) { f.querySelector('#save').disabled = false; return toast(errMsg(error)); }
+      closeModal(); viewPolls();
+    };
+  });
+}
+
+// ---------- mapa ----------
+async function viewMap() {
+  const main = $main();
+  main.innerHTML = '<div id="map"></div>';
+  S.map = L.map('map').setView([39.6, -8.1], 6);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap' }).addTo(S.map);
+  const { data } = await sb.from('dinners').select('restaurant, city, lat, lng, dinner_date').order('dinner_date');
+  if (!S.map) return;
+  const by = new Map();
+  for (const d of (data ?? []).filter(d => d.lat != null && d.lng != null)) {
+    const k = `${d.restaurant.toLowerCase()}|${d.lat.toFixed(3)}|${d.lng.toFixed(3)}`;
+    const p = by.get(k) ?? { ...d, visits: [] };
+    p.visits.push(shortDate(d.dinner_date)); by.set(k, p);
+  }
+  const pts = [...by.values()];
+  document.getElementById('sub').textContent = `${pts.length} ${pts.length === 1 ? 'restaurante visitado' : 'restaurantes visitados'} · pontos maiores, mais visitas`;
+  const bounds = [];
+  for (const p of pts) {
+    L.circleMarker([p.lat, p.lng], { radius: 9 + Math.min(p.visits.length, 5) * 2, color: '#fff', weight: 2, fillColor: '#7A1F1F', fillOpacity: .9 })
+      .addTo(S.map).bindPopup(`<b>${esc(p.restaurant)}</b>${p.city ? '<br>' + esc(p.city) : ''}<br>${p.visits.map(esc).join('<br>')}`);
+    bounds.push([p.lat, p.lng]);
+  }
+  if (bounds.length > 1) S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
+  else if (bounds.length === 1) S.map.setView(bounds[0], 12);
+  setTimeout(() => S.map?.invalidateSize(), 100);
+}
+
+// ---------- grupo e admin ----------
+async function viewGroup() {
+  const main = $main();
+  await Promise.all([loadMembers(), loadProfile()]);
+  const admin = S.profile.is_admin;
+  let invites = [];
+  if (admin) {
+    const { data } = await sb.from('invites').select('token, expires_at, invite_uses(user_id)')
+      .eq('revoked', false).gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false });
+    invites = data ?? [];
+  }
+  const installHint = !isStandalone() ? `<div class="card install"><h2>Instalar no telemóvel</h2><p class="small" style="margin:6px 0 0">${
+    isIOS() ? 'No Safari, toca em Partilhar e depois em "Adicionar ao ecrã principal".'
+            : 'No Chrome, abre o menu (⋮) e escolhe "Instalar aplicação" ou "Adicionar ao ecrã principal".'}</p></div>` : '';
+  main.innerHTML = `${installHint}
+    <div class="card"><div class="small">Sessão iniciada como</div><h2>${esc(S.profile.username)}${admin ? ' · Admin' : ''}</h2>
+      <button class="btn ghost" id="out" style="margin-top:12px">Terminar sessão</button></div>
+    ${admin ? `<div class="card"><h2>Convidar</h2>
+      <p class="small">Cada link pode ser usado por várias pessoas durante 7 dias. Podes cancelá-lo antes, se for preciso.</p>
+      <button class="btn" id="inv">Gerar e partilhar link de convite</button>
+      ${invites.map(i => `<div class="invite"><span class="small">Ativo até ${new Date(i.expires_at).toLocaleDateString('pt-PT')} · ${i.invite_uses.length} ${i.invite_uses.length === 1 ? 'pessoa entrou' : 'pessoas entraram'}</span>
+        <button class="link" data-share="${i.token}">Partilhar</button><button class="link red" data-revoke="${i.token}">Cancelar</button></div>`).join('')}
+    </div>` : ''}
+    <div class="card"><h2 style="margin-bottom:8px">Tasqueiros (${S.members.length})</h2>
+      ${S.members.map(m => `<div class="member"><div>${esc(m.username)}${m.is_admin ? '<div class="small">Admin</div>' : ''}</div>
+        ${admin && m.id !== S.profile.id ? `<label class="switch" style="margin:0" aria-label="Admin ${esc(m.username)}"><input type="checkbox" data-admin="${m.id}" ${m.is_admin ? 'checked' : ''}><span></span></label>` : ''}</div>`).join('')}
+    </div>`;
+  document.getElementById('out').onclick = () => sb.auth.signOut();
+  if (!admin) return;
+  document.getElementById('inv').onclick = async () => {
+    const { data, error } = await sb.rpc('create_invite');
+    if (error) return toast(errMsg(error));
+    await share(data); viewGroup();
+  };
+  main.querySelectorAll('[data-share]').forEach(b => b.onclick = () => share(b.dataset.share));
+  main.querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => {
+    if (!confirm('Cancelar este link? Quem ainda não criou conta já não o vai poder usar.')) return;
+    const { error } = await sb.from('invites').update({ revoked: true }).eq('token', b.dataset.revoke);
+    if (error) toast(errMsg(error)); viewGroup();
+  });
+  main.querySelectorAll('[data-admin]').forEach(c => c.onchange = async () => {
+    const m = S.members.find(x => x.id === c.dataset.admin);
+    const q = c.checked ? `Tornar ${m.username} admin? Vai poder criar convites e gerir admins.` : `Retirar admin a ${m.username}?`;
+    if (!confirm(q)) { c.checked = !c.checked; return; }
+    const { error } = await sb.rpc('set_admin', { p_user: m.id, p_admin: c.checked });
+    if (error) toast(errMsg(error)); viewGroup();
+  });
+}
+
+async function share(token) {
+  const url = `${location.origin}${location.pathname}#signup/${token}`;
+  const text = 'Junta-te aos Tasqueiros! Abre este link para criares conta (válido 7 dias):';
+  if (navigator.share) { try { await navigator.share({ title: 'Os Tasqueiros', text, url }); return; } catch { /* cancelado */ } }
+  try { await navigator.clipboard.writeText(`${text}\n${url}`); toast('Link copiado. Cola-o no WhatsApp.'); }
+  catch { prompt('Copia este link:', url); }
+}
+
+// ---------- arranque ----------
+async function route() {
+  const token = inviteToken();
+  if (!S.session) return token ? renderSignup(token) : renderLogin();
+  if (!S.profile) await loadProfile();
+  if (!S.profile) return renderLogin('Não foi possível carregar o teu perfil.');
+  if (token) history.replaceState(null, '', location.pathname);
+  renderShell();
+}
+
+let booted = false;
+sb.auth.onAuthStateChange((event, session) => {
+  const changed = !booted || (session?.user.id ?? null) !== (S.session?.user.id ?? null);
+  booted = true;
+  S.session = session;
+  if (changed) { S.profile = null; setTimeout(route, 0); }
+});
+window.addEventListener('hashchange', () => { if (!S.session) route(); });
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
