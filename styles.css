@@ -198,3 +198,8 @@ dialog h1 { margin-bottom: 18px; }
   display: grid; place-items: center; font-size: 14px; border: 2px solid #fff; }
 .home-hello { display: flex; align-items: center; gap: 8px; justify-content: center; }
 .rank-row { grid-template-columns: 150px 1fr 30px; }
+
+.crop { position: relative; margin: 0 auto; border-radius: 50%; overflow: hidden; background: #222; touch-action: none; cursor: grab;
+  box-shadow: 0 0 0 4px #fff, 0 0 0 6px var(--wine); user-select: none; -webkit-user-select: none; }
+.crop:active { cursor: grabbing; }
+.crop img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; }

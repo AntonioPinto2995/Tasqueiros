@@ -91,23 +91,76 @@ function avatar(url, name, size = 32) {
 }
 const memberAvatar = (m, size) => avatar(S.members.find(p => p.id === m?.user_id)?.avatar_url, m?.name, size);
 
-// Reduz a foto a 256x256 (corte ao centro) e envia para o Supabase Storage
-async function uploadAvatar(file) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
-    const side = Math.min(img.naturalWidth, img.naturalHeight);
-    const c = document.createElement('canvas'); c.width = c.height = 256;
-    c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
-    const path = `${S.profile.id}/avatar.jpg`;
-    const { error } = await sb.storage.from('avatars').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '60' });
-    if (error) throw error;
-    const pub = sb.storage.from('avatars').getPublicUrl(path).data.publicUrl + `?v=${Date.now()}`;
-    const { error: e2 } = await sb.rpc('set_my_avatar', { p_url: pub });
-    if (e2) throw e2;
-    S.profile.avatar_url = pub;
-  } finally { URL.revokeObjectURL(url); }
+// Ecrã para posicionar a foto no círculo: arrastar, zoom com barra, dois dedos ou roda do rato.
+// Devolve um JPEG 256x256 do que está dentro do círculo, ou null se cancelar.
+function cropPhoto(file) {
+  return new Promise(resolve => {
+    const src = URL.createObjectURL(file);
+    const V = 260; // tamanho do círculo em px
+    let base = 1, zoom = 1, x = 0, y = 0, w = 0, h = 0;
+    openModal(`
+      <h1>Ajustar foto</h1>
+      <p class="small" style="margin:-8px 0 14px">Arrasta para mover. Usa a barra ou dois dedos para aproximar.</p>
+      <div class="crop" id="crop" style="width:${V}px;height:${V}px"><img id="cimg" alt="" draggable="false"></div>
+      <label style="margin:16px 0">Zoom<input type="range" id="czoom" min="1" max="4" step="0.01" value="1" style="padding:0"></label>
+      <button class="btn" id="cok">Usar esta foto</button>
+      <button type="button" class="btn ghost" id="ccancel">Cancelar</button>`, f => {
+      const box = f.querySelector('#crop'), img = f.querySelector('#cimg'), zr = f.querySelector('#czoom');
+      const sc = () => base * zoom;
+      const clamp = () => {
+        x = Math.min(0, Math.max(V - w * sc(), x));
+        y = Math.min(0, Math.max(V - h * sc(), y));
+        img.style.transform = `translate(${x}px, ${y}px) scale(${sc()})`;
+      };
+      const setZoom = (z, cx = V / 2, cy = V / 2) => {
+        z = Math.min(4, Math.max(1, z));
+        const k = z / zoom; x = cx - (cx - x) * k; y = cy - (cy - y) * k; zoom = z; zr.value = z; clamp();
+      };
+      img.onload = () => {
+        w = img.naturalWidth; h = img.naturalHeight; base = Math.max(V / w, V / h);
+        x = (V - w * base) / 2; y = (V - h * base) / 2; clamp();
+      };
+      img.src = src;
+      const pts = new Map(); let last = null, pinch = null;
+      box.addEventListener('pointerdown', ev => { box.setPointerCapture(ev.pointerId); pts.set(ev.pointerId, ev); last = ev; });
+      box.addEventListener('pointermove', ev => {
+        if (!pts.has(ev.pointerId)) return;
+        pts.set(ev.pointerId, ev);
+        if (pts.size === 2) {
+          const [a, b] = [...pts.values()];
+          const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+          const r = box.getBoundingClientRect();
+          if (pinch) setZoom(pinch.z * d / pinch.d, (a.clientX + b.clientX) / 2 - r.left, (a.clientY + b.clientY) / 2 - r.top);
+          else pinch = { d, z: zoom };
+        } else if (last) { x += ev.clientX - last.clientX; y += ev.clientY - last.clientY; clamp(); last = ev; }
+      });
+      const up = ev => { pts.delete(ev.pointerId); pinch = null; last = pts.size ? [...pts.values()][0] : null; };
+      box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+      box.addEventListener('wheel', ev => { ev.preventDefault(); const r = box.getBoundingClientRect(); setZoom(zoom * (ev.deltaY < 0 ? 1.08 : 1 / 1.08), ev.clientX - r.left, ev.clientY - r.top); }, { passive: false });
+      zr.oninput = () => setZoom(+zr.value);
+      const finish = v => { URL.revokeObjectURL(src); closeModal(); resolve(v); };
+      f.querySelector('#ccancel').onclick = () => finish(null);
+      f.onsubmit = e => {
+        e.preventDefault();
+        const c = document.createElement('canvas'); c.width = c.height = 256;
+        const k = sc();
+        c.getContext('2d').drawImage(img, -x / k, -y / k, V / k, V / k, 0, 0, 256, 256);
+        c.toBlob(b => finish(b), 'image/jpeg', .85);
+      };
+    });
+    $modal.addEventListener('close', () => resolve(null), { once: true });
+  });
+}
+
+// Envia a foto já recortada para o Supabase Storage
+async function uploadAvatar(blob) {
+  const path = `${S.profile.id}/avatar.jpg`;
+  const { error } = await sb.storage.from('avatars').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '60' });
+  if (error) throw error;
+  const pub = sb.storage.from('avatars').getPublicUrl(path).data.publicUrl + `?v=${Date.now()}`;
+  const { error: e2 } = await sb.rpc('set_my_avatar', { p_url: pub });
+  if (e2) throw e2;
+  S.profile.avatar_url = pub;
 }
 
 const founderTag = m => m?.founder ? '<span title="Fundador">⚜️</span>' : '';
@@ -676,9 +729,11 @@ async function viewGroup() {
   const photo = document.getElementById('photo');
   document.getElementById('photoBtn').onclick = () => photo.click();
   photo.onchange = async () => {
-    const f = photo.files?.[0]; if (!f) return;
+    const f = photo.files?.[0]; photo.value = ''; if (!f) return;
+    const blob = await cropPhoto(f);
+    if (!blob) return;
     toast('A enviar a foto…');
-    try { await uploadAvatar(f); toast('Foto atualizada'); } catch (e) { toast('Não foi possível usar esta foto: ' + errMsg(e)); }
+    try { await uploadAvatar(blob); toast('Foto atualizada'); } catch (e) { toast('Não foi possível usar esta foto: ' + errMsg(e)); }
     viewGroup();
   };
   const del = document.getElementById('photoDel');
