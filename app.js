@@ -477,7 +477,7 @@ async function viewPolls() {
     html += `<div class="card ${tasco ? 'tasco' : ''}">${tasco ? '<div class="badge">🏆 Tasco do ano</div>' : ''}<h2>${esc(p.question)}</h2>
       <p class="small" style="margin:2px 0 12px">${tasco ? 'Escolham o melhor tasco do ano' : esc(nameOf(p.created_by))} · ${total} ${total === 1 ? 'voto' : 'votos'}${when}</p>
       ${win ? `<div class="winner">🏆 <b>${esc(win.label)}</b> é o Tasco do ano ${p.year}${winOrg ? `<br><span class="small">Combinado por ${esc(winOrg.name)}, que ganha o troféu</span>` : '<br><span class="small">Este jantar não tem ninguém indicado em "Quem combinou".</span>'}</div>` : ''}
-      ${tasco && !p.poll_options.length ? '<p class="small">Ainda não há restaurantes deste ano registados. Preenche os jantares de janeiro a novembro e volta aqui.</p>' : ''}
+      ${tasco && !p.poll_options.length ? '<p class="small">Ainda não há restaurantes deste ano registados. Preenche os jantares deste ano e volta aqui.</p>' : ''}
       ${p.poll_options.sort((a, b) => a.id - b.id).map(o => {
         const voters = p.votes.filter(v => v.option_id === o.id);
         const pct = total ? Math.round(voters.length / total * 100) : 0;
@@ -537,7 +537,7 @@ function pollForm() {
       <label>Fecha daqui a quantos dias? (vazio = sem prazo)<input name="days" inputmode="numeric"></label>
     </div>
     <div id="tasco" class="hidden">
-      <p style="margin:0 0 8px">A votação é criada com todos os tascos de janeiro a novembro de ${new Date().getFullYear()}. Os que forem registados depois entram sozinhos enquanto estiver aberta. Só um admin a pode fechar.</p>
+      <p style="margin:0 0 8px">A votação é criada com todos os tascos de janeiro a dezembro de ${new Date().getFullYear()}. Os que forem registados depois entram sozinhos enquanto estiver aberta. Só um admin a pode fechar.</p>
       <div id="tlist" class="small" style="margin-bottom:14px">A carregar os tascos…</div>
     </div>
     <button class="btn" id="save">Criar votação</button>
@@ -551,7 +551,7 @@ function pollForm() {
       if (tasco && !tascoLoaded) {
         tascoLoaded = true;
         const { data } = await sb.from('dinners').select('dinner_date, restaurant')
-          .gte('dinner_date', `${year}-01-01`).lt('dinner_date', `${year}-12-01`).order('dinner_date');
+          .gte('dinner_date', `${year}-01-01`).lt('dinner_date', `${year + 1}-01-01`).order('dinner_date');
         const list = (data ?? []).filter(d => !d.restaurant.startsWith('Jantar de '));
         f.querySelector('#tlist').innerHTML = list.length
           ? `<b>${list.length} ${list.length === 1 ? 'tasco' : 'tascos'}:</b><ul style="margin:6px 0 0;padding-left:18px">${list.map(d => `<li>${esc(d.restaurant)} <span style="opacity:.7">· ${esc(MONTHS[+d.dinner_date.slice(5, 7) - 1])}</span></li>`).join('')}</ul>`
