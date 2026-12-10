@@ -51,7 +51,7 @@ textarea { min-height: 80px; resize: vertical; }
 .top .sub { color: var(--rose); font-size: 13px; }
 main { padding: 16px 16px calc(150px + var(--bottom)); max-width: 720px; margin: 0 auto; }
 main.full { padding: 0; max-width: none; }
-nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: grid; grid-template-columns: repeat(4, 1fr);
+nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: grid; grid-template-columns: repeat(5, 1fr);
   background: #fff; border-top: 1px solid var(--line); padding-bottom: var(--bottom); }
 nav.tabs button { background: none; border: 0; padding: 8px 0 10px; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
 nav.tabs button svg { display: block; margin: 0 auto 3px; width: 24px; height: 24px; }
@@ -110,3 +110,35 @@ dialog h1 { margin-bottom: 18px; }
   padding: 10px 16px; border-radius: 10px; font-size: 15px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw; }
 #toast.show { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Início */
+.home { min-height: calc(100vh - 140px - var(--top) - var(--bottom)); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  margin: -16px -16px 0; padding: 24px 20px 40px;
+  background: radial-gradient(120% 80% at 50% 30%, #9A2A2A 0%, var(--wine) 45%, var(--wine-d) 100%); color: #fff; }
+.pour { width: min(78vw, 340px); height: auto; overflow: visible; }
+.bottle { animation: tilt 6s ease-in-out infinite; }
+@keyframes tilt {
+  0%, 100% { transform: translate(200px, 40px) rotate(-60deg); }
+  18%, 70% { transform: translate(214px, 50px) rotate(-118deg); }
+}
+.stream { stroke-dasharray: 140; stroke-dashoffset: 140; animation: stream 6s linear infinite; }
+@keyframes stream {
+  0%, 16% { stroke-dashoffset: 140; opacity: 1; }
+  24% { stroke-dashoffset: 0; }
+  68% { stroke-dashoffset: 0; opacity: 1; }
+  76%, 100% { stroke-dashoffset: -140; opacity: 0; }
+}
+.wine, .wave { animation: fill 6s ease-in-out infinite; }
+@keyframes fill {
+  0%, 20% { transform: translateY(0); }
+  72%, 92% { transform: translateY(-54px); }
+  100% { transform: translateY(0); }
+}
+.wine { transform: translateY(72px); animation-name: fillR; }
+@keyframes fillR {
+  0%, 20% { transform: translateY(72px); }
+  72%, 92% { transform: translateY(18px); }
+  100% { transform: translateY(72px); }
+}
+.home-title { font-size: clamp(28px, 7vw, 42px); line-height: 1.1; margin: 18px 0 8px; max-width: 14em; text-wrap: balance; }
+.home-sub { color: var(--rose); margin: 0; font-size: 17px; }

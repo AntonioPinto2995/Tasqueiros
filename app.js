@@ -30,12 +30,14 @@ const isStandalone = () => matchMedia('(display-mode: standalone)').matches || n
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
 const ICONS = {
+  inicio: '<path d="M3 11 12 4l9 7M5.5 9.5V20h13V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   jantares: '<path d="M7 2v9M4 2v5a3 3 0 0 0 6 0V2M7 11v11M17 2c-2 1-3 4-3 7h3v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   votacoes: '<path d="M4 20h16M7 16V9m5 7V4m5 12v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
   mapa: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/>',
   grupo: '<circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
 };
 const TABS = [
+  ['inicio', 'Início', 'Os Tasqueiros'],
   ['jantares', 'Jantares', 'Jantares e presenças'],
   ['votacoes', 'Votações', 'Votações'],
   ['mapa', 'Mapa', 'Mapa das tascas'],
@@ -43,7 +45,7 @@ const TABS = [
 ];
 
 // ---------- estado ----------
-const S = { session: null, profile: null, tab: 'jantares', members: [], roster: [], map: null, year: null };
+const S = { session: null, profile: null, tab: 'inicio', members: [], roster: [], map: null, year: null };
 const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1] ?? null;
 
 async function loadProfile() {
@@ -131,7 +133,7 @@ function renderShell() {
       `<button data-tab="${id}" class="${id === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${label}</button>`).join('')}</nav>`;
   $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderShell(); });
   if (S.map) { S.map.remove(); S.map = null; }
-  ({ jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
+  ({ inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
 }
 const $main = () => document.getElementById('main');
 
@@ -142,6 +144,39 @@ function openModal(html, bind) {
 }
 const closeModal = () => $modal.close();
 $modal.addEventListener('click', e => { if (e.target === $modal) closeModal(); });
+
+// ---------- início ----------
+function viewHome() {
+  $main().innerHTML = `
+  <section class="home">
+    <svg class="pour" viewBox="0 0 320 340" role="img" aria-label="Garrafa de vinho a servir um copo">
+      <defs>
+        <clipPath id="bowl"><path d="M112 196 h96 c0 46 -20 72 -48 72 s-48 -26 -48 -72z"/></clipPath>
+        <linearGradient id="glassG" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".32"/><stop offset=".5" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity=".24"/></linearGradient>
+        <linearGradient id="bottleG" x1="0" x2="1"><stop offset="0" stop-color="#1f3a22"/><stop offset=".45" stop-color="#2f5a33"/><stop offset="1" stop-color="#16291a"/></linearGradient>
+      </defs>
+      <ellipse cx="160" cy="322" rx="70" ry="8" fill="#000" opacity=".18"/>
+      <path d="M112 196 h96 c0 46 -20 72 -48 72 s-48 -26 -48 -72z" fill="#3a0a0d" opacity=".55"/>
+      <g class="bottle">
+        <rect x="-26" y="-60" width="52" height="120" rx="14" fill="url(#bottleG)"/>
+        <path d="M-12 -60 v-34 h24 v34z" fill="url(#bottleG)"/>
+        <rect x="-14" y="-104" width="28" height="12" rx="3" fill="#7A1F1F"/>
+        <rect x="-20" y="-20" width="40" height="44" rx="4" fill="#F1D9C8"/>
+        <text x="0" y="-2" text-anchor="middle" font-size="9" font-weight="800" fill="#7A1F1F">TASCA</text>
+        <text x="0" y="12" text-anchor="middle" font-size="7" fill="#7A1F1F">tinto</text>
+        <rect x="-20" y="-52" width="6" height="90" rx="3" fill="#fff" opacity=".18"/>
+      </g>
+      <path class="stream" d="M158 92 C158 130 160 160 160 222" fill="none" stroke="#D9404A" stroke-width="6" stroke-linecap="round"/>
+      <g clip-path="url(#bowl)"><rect class="wine" x="100" y="196" width="120" height="80" fill="#D9404A"/>
+        <ellipse class="wave" cx="160" cy="268" rx="60" ry="4" fill="#F07A82"/></g>
+      <path d="M112 196 h96 c0 46 -20 72 -48 72 s-48 -26 -48 -72z" fill="url(#glassG)" stroke="#fff" stroke-width="3" stroke-opacity=".9"/>
+      <path d="M160 268 v40" stroke="#fff" stroke-width="4" stroke-opacity=".9"/>
+      <path d="M128 314 h64" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-opacity=".9"/>
+    </svg>
+    <h1 class="home-title">Bem-vindo ao melhor grupo das tascas</h1>
+    <p class="home-sub">Olá, ${esc(S.profile.username)}. A mesa está posta.</p>
+  </section>`;
+}
 
 // ---------- jantares e presenças ----------
 async function viewDinners() {
