@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 20; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 21; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -52,6 +52,12 @@ const TABS = [
 
 // ---------- estado ----------
 const S = { session: null, profile: null, tab: 'inicio', members: [], roster: [], map: null, year: null };
+const TAB_IDS = TABS.map(t => t[0]).concat('chat');
+{ const q = new URLSearchParams(location.search).get('tab');
+  if (q && TAB_IDS.includes(q)) { S.tab = q; history.replaceState(null, '', location.pathname + location.hash); } }
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', ev => {
+  if (ev.data?.type === 'goto' && TAB_IDS.includes(ev.data.tab) && S.session && S.profile) { S.tab = ev.data.tab; renderShell(); }
+});
 const inviteToken = () => location.hash.match(/^#signup\/([0-9a-f-]{36})$/i)?.[1] ?? null;
 
 async function loadProfile() {
@@ -974,6 +980,81 @@ document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState === 'visible' && S.tab === 'chat' && S.session && await loadChat()) paintChat(false);
 });
 
+// ---------- notificações push ----------
+const PUSH_KINDS = [['dinner', 'Novos jantares marcados'], ['poll', 'Novas votações'], ['chat', 'Mensagens do chat']];
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64uToU8 = b => { const p = '='.repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))]);
+
+async function renderPush() {
+  const box = document.getElementById('pushcard');
+  if (!box) return;
+  const head = '<h2 style="margin-bottom:4px">Notificações</h2>';
+  if (!pushSupported()) {
+    box.innerHTML = `${head}<p class="small" style="margin:0">${isIOS() && !isStandalone()
+      ? 'No iPhone, instala primeiro a app no ecrã principal (ver acima) e abre-a por lá para poderes ativar as notificações.'
+      : 'Este navegador não suporta notificações.'}</p>`;
+    return;
+  }
+  let reg, sub = null, prefs = null;
+  try { reg = await swReady(); sub = await reg.pushManager.getSubscription(); } catch { box.innerHTML = `${head}<p class="small" style="margin:0">A app ainda não está pronta. Recarrega e tenta de novo.</p>`; return; }
+  if (sub) {
+    const { data } = await sb.from('push_subscriptions').select('prefs').eq('endpoint', sub.endpoint).maybeSingle();
+    prefs = data?.prefs ?? null;
+  }
+  if (Notification.permission === 'denied') {
+    box.innerHTML = `${head}<p class="small" style="margin:0">As notificações estão bloqueadas para esta app. Ativa-as nas definições do telemóvel ou do navegador e volta aqui.</p>`;
+    return;
+  }
+  if (!prefs) {
+    box.innerHTML = `${head}<p class="small" style="margin:0 0 10px">Recebe um aviso quando houver um jantar marcado, uma votação nova ou mensagens no chat. Ativa-se em cada aparelho.</p>
+      <button class="btn" id="pushOn">Ativar notificações</button>`;
+    document.getElementById('pushOn').onclick = async e => {
+      e.target.disabled = true;
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') { toast('Sem permissão para notificações'); return renderPush(); }
+        const { data: key } = await sb.rpc('push_public_key');
+        if (!key) { toast('As notificações ainda não estão configuradas no servidor'); return renderPush(); }
+        const s = sub ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(key) });
+        const j = s.toJSON();
+        const { error } = await sb.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_prefs: { dinner: true, poll: true, chat: true } });
+        if (error) throw error;
+        toast('Notificações ativadas');
+      } catch (err) { toast(errMsg(err)); }
+      renderPush();
+    };
+    return;
+  }
+  box.innerHTML = `${head}<p class="small" style="margin:0 0 6px">Ativas neste aparelho. Escolhe o que queres receber:</p>
+    ${PUSH_KINDS.map(([k, label]) => `<div class="switchrow"><span>${label}</span><label class="switch" style="margin:0"><input type="checkbox" data-pk="${k}" ${prefs[k] !== false ? 'checked' : ''}><span></span></label></div>`).join('')}
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn ghost" id="pushTest" style="flex:1">Enviar teste</button>
+      <button class="btn ghost" id="pushOff" style="flex:1;margin-top:0">Desativar</button></div>`;
+  box.querySelectorAll('[data-pk]').forEach(c => c.onchange = async () => {
+    const next = { ...prefs }; box.querySelectorAll('[data-pk]').forEach(x => next[x.dataset.pk] = x.checked);
+    const { error } = await sb.from('push_subscriptions').update({ prefs: next }).eq('endpoint', sub.endpoint);
+    if (error) { toast(errMsg(error)); return renderPush(); }
+    prefs = next; toast('Guardado');
+  });
+  document.getElementById('pushTest').onclick = async () => {
+    const { error } = await sb.rpc('push_test');
+    toast(error ? errMsg(error) : 'Teste enviado. Pode demorar alguns segundos.');
+  };
+  document.getElementById('pushOff').onclick = async () => {
+    await sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
+    try { await sub.unsubscribe(); } catch {}
+    toast('Notificações desativadas neste aparelho'); renderPush();
+  };
+}
+// ao terminar sessão, este aparelho deixa de receber avisos desta conta
+async function pushLogout() {
+  try {
+    if (!pushSupported()) return;
+    const sub = await (await swReady()).pushManager.getSubscription();
+    if (sub) await sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
+  } catch {}
+}
+
 // ---------- grupo e admin ----------
 async function viewGroup() {
   const main = $main();
@@ -996,6 +1077,7 @@ async function viewGroup() {
           <button class="link" id="photoBtn" style="padding-left:0">${S.profile.avatar_url ? 'Mudar foto de perfil' : 'Pôr foto de perfil'}</button>
           ${S.profile.avatar_url ? '<button class="link red" id="photoDel">Remover</button>' : ''}</div></div>
       <button class="btn ghost" id="out" style="margin-top:12px">Terminar sessão</button></div>
+    <div class="card" id="pushcard"><h2 style="margin-bottom:4px">Notificações</h2><p class="small" style="margin:0">A verificar…</p></div>
     ${admin ? `<div class="card"><h2>Convidar</h2>
       <p class="small">Cada link pode ser usado por várias pessoas durante 7 dias. Podes cancelá-lo antes, se for preciso.</p>
       <button class="btn" id="inv">Gerar e partilhar link de convite</button>
@@ -1020,7 +1102,8 @@ async function viewGroup() {
         ${admin && m.id !== S.profile.id ? `<label class="switch" style="margin:0" aria-label="Admin ${esc(m.username)}"><input type="checkbox" data-admin="${m.id}" ${m.is_admin ? 'checked' : ''}><span></span></label>` : ''}</div>`).join('')}
     </div>
     <p class="small" style="text-align:center;margin:18px 0 0">Versão ${APP_VERSION}</p>`;
-  document.getElementById('out').onclick = () => sb.auth.signOut();
+  document.getElementById('out').onclick = async () => { await pushLogout(); sb.auth.signOut(); };
+  renderPush();
   const photo = document.getElementById('photo');
   document.getElementById('photoBtn').onclick = () => photo.click();
   photo.onchange = async () => {
