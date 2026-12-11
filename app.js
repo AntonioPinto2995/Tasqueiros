@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 21; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 22; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -1009,19 +1009,28 @@ async function renderPush() {
   if (!prefs) {
     box.innerHTML = `${head}<p class="small" style="margin:0 0 10px">Recebe um aviso quando houver um jantar marcado, uma votação nova ou mensagens no chat. Ativa-se em cada aparelho.</p>
       <button class="btn" id="pushOn">Ativar notificações</button>`;
+    box.insertAdjacentHTML('beforeend', '<p class="err" id="pusherr" style="margin:10px 0 0" hidden></p>');
+    const showErr = msg => { const p = document.getElementById('pusherr'); if (p) { p.textContent = msg; p.hidden = false; } };
+    // cada passo tem limite de tempo e diz qual falhou
+    const step = async (label, ms, fn) => {
+      try { return await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('sem resposta ao fim de ' + ms / 1000 + 's')), ms))]); }
+      catch (err) { throw new Error(label + ': ' + (err?.message || err)); }
+    };
     document.getElementById('pushOn').onclick = async e => {
-      e.target.disabled = true;
+      const btn = e.target; btn.disabled = true;
+      document.getElementById('pusherr').hidden = true;
       try {
-        const perm = await Notification.requestPermission();
+        const perm = await step('1 pedir permissão', 30000, () => Notification.requestPermission());
         if (perm !== 'granted') { toast('Sem permissão para notificações'); return renderPush(); }
-        const { data: key } = await sb.rpc('push_public_key');
-        if (!key) { toast('As notificações ainda não estão configuradas no servidor'); return renderPush(); }
-        const s = sub ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(key) });
+        const { data: key, error: ke } = await step('2 chave do servidor', 10000, () => sb.rpc('push_public_key'));
+        if (ke) throw new Error('2 chave do servidor: ' + errMsg(ke));
+        if (!key) throw new Error('2 chave do servidor: ainda não configurada (falta o push-configurar.sql)');
+        const s = sub ?? await step('3 registar no serviço de notificações do telemóvel', 20000, () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(key) }));
         const j = s.toJSON();
-        const { error } = await sb.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_prefs: { dinner: true, poll: true, chat: true } });
-        if (error) throw error;
+        const { error } = await step('4 guardar no servidor', 10000, () => sb.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_prefs: { dinner: true, poll: true, chat: true } }));
+        if (error) throw new Error('4 guardar no servidor: ' + errMsg(error));
         toast('Notificações ativadas');
-      } catch (err) { toast(errMsg(err)); }
+      } catch (err) { btn.disabled = false; showErr(err.message || String(err)); return; }
       renderPush();
     };
     return;
