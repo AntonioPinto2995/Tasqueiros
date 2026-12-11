@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 19; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 20; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -37,6 +37,7 @@ const ICONS = {
   jantares: '<path d="M7 2v9M4 2v5a3 3 0 0 0 6 0V2M7 11v11M17 2c-2 1-3 4-3 7h3v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
   votacoes: '<path d="M4 20h16M7 16V9m5 7V4m5 12v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
   mapa: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
   grupo: '<circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
 };
 const TABS = [
@@ -252,15 +253,19 @@ async function renderSignup(token, error = '') {
 
 // ---------- estrutura ----------
 function renderShell() {
-  const [, , title] = TABS.find(t => t[0] === S.tab);
+  const [, , title] = TABS.find(t => t[0] === S.tab) ?? ['chat', 'Chat', 'Chat do grupo'];
+  startChatWatch();
   $app.innerHTML = `
-    <header class="top"><h1>${esc(title)}</h1><div class="sub" id="sub"></div></header>
-    <main id="main" class="${S.tab === 'mapa' ? 'full' : ''}"></main>
+    <header class="top"><div class="toprow"><div><h1>${esc(title)}</h1><div class="sub" id="sub"></div></div>
+      <button class="chatbtn ${S.tab === 'chat' ? 'on' : ''}" id="chatbtn" aria-label="Chat do grupo"><svg viewBox="0 0 24 24">${ICONS.chat}</svg><span class="badge" id="chatbadge" hidden></span></button></div></header>
+    <main id="main" class="${S.tab === 'mapa' ? 'full' : ''}${S.tab === 'chat' ? ' chatmain' : ''}"></main>
     <nav class="tabs">${TABS.map(([id, label]) =>
       `<button data-tab="${id}" class="${id === S.tab ? 'on' : ''}"><svg viewBox="0 0 24 24">${ICONS[id]}</svg>${label}</button>`).join('')}</nav>`;
   $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderShell(); });
+  document.getElementById('chatbtn').onclick = () => { S.tab = S.tab === 'chat' ? 'inicio' : 'chat'; renderShell(); };
+  updateChatBadge();
   if (S.map) { S.map.remove(); S.map = null; }
-  ({ tasqueiros: viewTasqueiros, agenda: viewAgenda, inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup })[S.tab]();
+  ({ tasqueiros: viewTasqueiros, agenda: viewAgenda, inicio: viewHome, jantares: viewDinners, votacoes: viewPolls, mapa: viewMap, grupo: viewGroup, chat: viewChat })[S.tab]();
 }
 const $main = () => document.getElementById('main');
 
@@ -853,6 +858,122 @@ function favForm(m) {
   });
 }
 
+// ---------- chat (só texto, 30 dias) ----------
+const CHAT_DAYS = 30;
+const chatSeenKey = () => 'tq-chat-seen-' + (S.session?.user.id ?? '');
+const chatSeen = () => { try { return localStorage.getItem(chatSeenKey()) || '1970-01-01T00:00:00Z'; } catch { return '1970-01-01T00:00:00Z'; } };
+const markChatSeen = () => { try { localStorage.setItem(chatSeenKey(), new Date().toISOString()); } catch {} S.chatUnread = 0; updateChatBadge(); };
+function updateChatBadge() {
+  const b = document.getElementById('chatbadge');
+  if (!b) return;
+  const n = S.tab === 'chat' ? 0 : (S.chatUnread || 0);
+  b.hidden = !n; b.textContent = n > 9 ? '9+' : String(n);
+}
+const chatName = uid => S.roster.find(m => m.user_id === uid)?.name ?? S.members.find(p => p.id === uid)?.username ?? 'Alguém';
+const chatDay = iso => {
+  const d = new Date(iso), t = new Date(), y = new Date(); y.setDate(t.getDate() - 1);
+  if (d.toDateString() === t.toDateString()) return 'Hoje';
+  if (d.toDateString() === y.toDateString()) return 'Ontem';
+  return d.toLocaleDateString('pt-PT', { weekday: 'long', day: 'numeric', month: 'long' });
+};
+const chatHour = iso => new Date(iso).toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' });
+
+function chatBubble(m, prev) {
+  const mine = m.user_id === S.session.user.id;
+  const day = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
+  const same = prev && !day && prev.user_id === m.user_id;
+  const prof = S.members.find(p => p.id === m.user_id);
+  return `${day ? `<div class="cday">${esc(chatDay(m.created_at))}</div>` : ''}
+    <div class="cmsg ${mine ? 'mine' : ''} ${same ? 'same' : ''}" data-id="${m.id}">
+      ${mine ? '' : (same ? '<span class="av" style="width:30px;height:30px;visibility:hidden"></span>' : avatar(prof?.avatar_url, chatName(m.user_id), 30))}
+      <div class="cbub">${!mine && !same ? `<div class="cwho">${esc(chatName(m.user_id))}</div>` : ''}
+        <div class="ctext">${esc(m.body)}</div>
+        <div class="cmeta">${chatHour(m.created_at)}${mine || S.profile?.is_admin ? ` · <button class="cdel" data-del="${m.id}">apagar</button>` : ''}</div></div>
+    </div>`;
+}
+
+let chatMsgs = [];
+function paintChat(stick = true) {
+  const box = document.getElementById('cmsgs');
+  if (!box) return;
+  const nearEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 160;
+  box.innerHTML = chatMsgs.length
+    ? chatMsgs.map((m, i) => chatBubble(m, chatMsgs[i - 1])).join('')
+    : '<p class="empty">Ainda não há mensagens. Escreve a primeira!</p>';
+  box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const { error } = await sb.from('messages').delete().eq('id', +b.dataset.del);
+    if (error) return toast(errMsg(error));
+    chatMsgs = chatMsgs.filter(m => m.id !== +b.dataset.del); paintChat(false);
+  });
+  if (stick || nearEnd) window.scrollTo(0, document.body.scrollHeight);
+}
+
+async function loadChat() {
+  const since = new Date(Date.now() - CHAT_DAYS * 864e5).toISOString();
+  const { data, error } = await sb.from('messages').select('id, user_id, body, created_at')
+    .gte('created_at', since).order('created_at', { ascending: false }).limit(500);
+  if (error) { const box = document.getElementById('cmsgs'); if (box) box.innerHTML = `<p class="err">${esc(errMsg(error))}</p>`; return false; }
+  chatMsgs = (data ?? []).reverse();
+  return true;
+}
+
+async function viewChat() {
+  const main = $main();
+  main.innerHTML = `
+    <p class="small cnote">As mensagens ficam guardadas ${CHAT_DAYS} dias. Só texto.</p>
+    <div id="cmsgs"><p class="empty">A carregar…</p></div>
+    <form class="composer" id="cform"><textarea id="cin" rows="1" maxlength="1000" placeholder="Escreve uma mensagem…" aria-label="Mensagem"></textarea>
+      <button class="send" aria-label="Enviar"><svg viewBox="0 0 24 24"><path d="M3 11.5 21 3l-5.5 18-3.5-7.5z" fill="currentColor"/></svg></button></form>`;
+  await Promise.all([loadMembers(), loadRoster()]);
+  if (await loadChat()) paintChat(true);
+  markChatSeen();
+  const cin = document.getElementById('cin');
+  const grow = () => { cin.style.height = 'auto'; cin.style.height = Math.min(cin.scrollHeight, 120) + 'px'; };
+  cin.oninput = grow; grow();
+  cin.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer: fine)').matches) { e.preventDefault(); document.getElementById('cform').requestSubmit(); } };
+  document.getElementById('cform').onsubmit = async e => {
+    e.preventDefault();
+    const body = cin.value.trim();
+    if (!body) return;
+    const btn = e.target.querySelector('.send'); btn.disabled = true;
+    const { data, error } = await sb.from('messages').insert({ user_id: S.session.user.id, body }).select('id, user_id, body, created_at').single();
+    btn.disabled = false;
+    if (error) return toast(errMsg(error));
+    cin.value = ''; grow(); cin.focus();
+    if (!chatMsgs.some(m => m.id === data.id)) chatMsgs.push(data);
+    paintChat(true);
+  };
+}
+
+// Escuta mensagens novas enquanto a app está aberta (tempo real) e conta as não lidas
+async function startChatWatch() {
+  if (S.chatCh || !S.session) return;
+  S.chatUnread = 0;
+  S.chatCh = sb.channel('chat-grupo')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, async p => {
+      const m = p.new;
+      if (chatMsgs.some(x => x.id === m.id)) return;
+      if (!S.members.some(u => u.id === m.user_id)) await loadMembers();
+      chatMsgs.push(m);
+      if (S.tab === 'chat') { paintChat(false); markChatSeen(); }
+      else if (m.user_id !== S.session?.user.id) { S.chatUnread = (S.chatUnread || 0) + 1; updateChatBadge(); }
+    })
+    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, p => {
+      chatMsgs = chatMsgs.filter(x => x.id !== p.old.id);
+      if (S.tab === 'chat') paintChat(false);
+    })
+    .subscribe();
+  const { count } = await sb.from('messages').select('id', { count: 'exact', head: true })
+    .gt('created_at', chatSeen()).neq('user_id', S.session.user.id);
+  S.chatUnread = S.tab === 'chat' ? 0 : (count ?? 0);
+  updateChatBadge();
+}
+function stopChatWatch() { if (S.chatCh) { sb.removeChannel(S.chatCh); S.chatCh = null; } chatMsgs = []; S.chatUnread = 0; }
+// ao voltar à app, recarrega o chat se estiver aberto (caso o tempo real tenha falhado em segundo plano)
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && S.tab === 'chat' && S.session && await loadChat()) paintChat(false);
+});
+
 // ---------- grupo e admin ----------
 async function viewGroup() {
   const main = $main();
@@ -980,7 +1101,7 @@ sb.auth.onAuthStateChange((event, session) => {
   const changed = !booted || (session?.user.id ?? null) !== (S.session?.user.id ?? null);
   booted = true;
   S.session = session;
-  if (changed) { S.profile = null; setTimeout(route, 0); }
+  if (changed) { if (!session) stopChatWatch(); S.profile = null; setTimeout(route, 0); }
 });
 window.addEventListener('hashchange', () => { if (!S.session) route(); });
 
