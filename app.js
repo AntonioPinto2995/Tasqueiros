@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 22; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 23; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -1016,16 +1016,32 @@ async function renderPush() {
       try { return await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('sem resposta ao fim de ' + ms / 1000 + 's')), ms))]); }
       catch (err) { throw new Error(label + ': ' + (err?.message || err)); }
     };
+
+    box.insertAdjacentHTML('beforeend', `<details style="margin-top:12px"><summary class="small">Diagnóstico</summary><pre class="small" id="pushdiag" style="white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0"></pre></details>`);
+    (async () => {
+      const ua = navigator.userAgent, ch = (ua.match(/(Chrome|SamsungBrowser|Firefox|Edg)\/[\d.]+/) || [''])[0];
+      const lines = [
+        'versão ' + APP_VERSION,
+        'endereço ' + location.origin,
+        'permissão ' + Notification.permission,
+        'instalada ' + isStandalone(),
+        'navegador ' + ch + (/; wv\)/.test(ua) ? ' (WebView)' : ''),
+        'service worker ' + (navigator.serviceWorker.controller ? 'ativo' : 'sem controlo'),
+        'push ' + ('PushManager' in window),
+      ];
+      try { lines.push('estado do registo ' + await reg.pushManager.permissionState({ userVisibleOnly: true })); } catch (er) { lines.push('estado do registo erro: ' + er.message); }
+      const el = document.getElementById('pushdiag'); if (el) el.textContent = lines.join('\n');
+    })();
     document.getElementById('pushOn').onclick = async e => {
       const btn = e.target; btn.disabled = true;
       document.getElementById('pusherr').hidden = true;
       try {
-        const perm = await step('1 pedir permissão', 30000, () => Notification.requestPermission());
-        if (perm !== 'granted') { toast('Sem permissão para notificações'); return renderPush(); }
+        const perm = await Promise.race([Notification.requestPermission(), new Promise(r => setTimeout(() => r('sem-resposta'), 8000))]);
+        if (perm === 'denied') { toast('Notificações bloqueadas para esta app'); return renderPush(); }
         const { data: key, error: ke } = await step('2 chave do servidor', 10000, () => sb.rpc('push_public_key'));
         if (ke) throw new Error('2 chave do servidor: ' + errMsg(ke));
         if (!key) throw new Error('2 chave do servidor: ainda não configurada (falta o push-configurar.sql)');
-        const s = sub ?? await step('3 registar no serviço de notificações do telemóvel', 20000, () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(key) }));
+        const s = sub ?? await step('3 registar no serviço de notificações do telemóvel' + (perm === 'sem-resposta' ? ' (o pedido de permissão não apareceu)' : ''), 20000, () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToU8(key) }));
         const j = s.toJSON();
         const { error } = await step('4 guardar no servidor', 10000, () => sb.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_prefs: { dinner: true, poll: true, chat: true } }));
         if (error) throw new Error('4 guardar no servidor: ' + errMsg(error));
