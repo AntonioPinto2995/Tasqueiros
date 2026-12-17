@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 23; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 24; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -590,10 +590,19 @@ function pollForm() {
       if (!q || options.length < 2) return toast('Escreve a pergunta e pelo menos 2 opções.');
       const days = parseInt(f.days.value, 10);
       f.querySelector('#save').disabled = true;
-      const { data, error } = await sb.from('polls').insert({ question: q, created_by: S.profile.id,
-        closes_at: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null }).select('id').single();
-      if (!error) await sb.from('poll_options').insert(options.map(label => ({ poll_id: data.id, label })));
-      if (error) { f.querySelector('#save').disabled = false; return toast(errMsg(error)); }
+      try {
+        const { data, error } = await sb.from('polls').insert({ question: q, created_by: S.profile.id,
+          closes_at: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null }).select('id').single();
+        if (error) throw new Error('criar a votação: ' + errMsg(error));
+        const { error: oe } = await sb.from('poll_options').insert(options.map(label => ({ poll_id: data.id, label })));
+        if (oe) {
+          await sb.from('polls').delete().eq('id', data.id); // não deixa votações sem opções
+          throw new Error('guardar as opções: ' + errMsg(oe));
+        }
+      } catch (err) {
+        f.querySelector('#save').disabled = false;
+        return alert('Não foi possível criar a votação.\n\n' + (err.message || err));
+      }
       closeModal(); viewPolls();
     };
   });
