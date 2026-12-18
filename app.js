@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 25; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 26; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -288,7 +288,7 @@ function viewHome() {
   $main().innerHTML = `
   <section class="home">
     <div class="clip">
-      <video src="home.mp4" poster="poster.jpg" autoplay muted loop playsinline preload="auto" aria-label="Vinho tinto a ser servido num copo"></video>
+      <video src="home.mp4?v=26" poster="poster.jpg?v=26" autoplay muted loop playsinline preload="auto" aria-label="Vinho tinto a ser servido num copo"></video>
     </div>
     <h1 class="home-title">Bem-vindo ao melhor grupo das tascas</h1>
     <p class="home-sub home-hello">${avatar(S.profile.avatar_url, S.profile.username, 30)} Olá, ${esc(S.profile.username)}. A mesa está posta.</p>
