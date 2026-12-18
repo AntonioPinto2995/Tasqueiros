@@ -26,7 +26,7 @@ const toIso = v => {
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let toastT;
 const toast = msg => { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); };
-const APP_VERSION = 24; // sobe sempre junto com CACHE em sw.js
+const APP_VERSION = 25; // sobe sempre junto com CACHE em sw.js
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -75,7 +75,7 @@ async function loadRoster() {
 }
 // 🏆 por ano: quem tem mais presenças (empates contam) e quem combinou o Tasco do ano vencedor
 async function loadTrophies(dinners, att) {
-  const { data } = await sb.from('polls').select('year, winner_option_id, poll_options(id, dinner_id)')
+  const { data } = await sb.from('polls').select('year, winner_option_id, poll_options!poll_id(id, dinner_id)')
     .eq('kind', 'tasco_do_ano').not('winner_option_id', 'is', null);
   const byYear = {};
   const yearOf = new Map(dinners.map(d => [d.id, d.dinner_date.slice(0, 4)]));
@@ -467,12 +467,17 @@ function dinnerForm(d, presetIso = null, after = null) {
 async function viewPolls() {
   const main = $main();
   main.innerHTML = '<p class="empty">A carregar…</p>';
-  await sb.rpc('ensure_tasco_poll'); // em dezembro cria/atualiza o Tasco do ano
-  const [{ data }, { data: dn }] = await Promise.all([
-    sb.from('polls').select('id, question, closes_at, created_by, kind, year, winner_option_id, poll_options(id, label, dinner_id), votes(option_id, user_id)').order('created_at', { ascending: false }),
+  const { error: te } = await sb.rpc('ensure_tasco_poll'); // em dezembro cria/atualiza o Tasco do ano
+  const [{ data, error: pe }, { data: dn }] = await Promise.all([
+    sb.from('polls').select('id, question, closes_at, created_by, kind, year, winner_option_id, poll_options!poll_id(id, label, dinner_id), votes(option_id, user_id)').order('created_at', { ascending: false }),
     sb.from('dinners').select('id, dinner_date, organizer_id'),
     loadMembers(), loadRoster(),
   ]);
+  if (pe) {
+    main.innerHTML = `<div class="card"><h2>Não foi possível carregar as votações</h2><p class="err" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(errMsg(pe))}${pe.details ? '\n' + esc(pe.details) : ''}${pe.hint ? '\n' + esc(pe.hint) : ''}</p>${te ? `<p class="small">Tasco do ano: ${esc(errMsg(te))}</p>` : ''}<button class="btn" id="retry">Tentar de novo</button></div>`;
+    document.getElementById('retry').onclick = viewPolls;
+    return;
+  }
   const polls = (data ?? []).sort((a, b) => (b.kind === 'tasco_do_ano' && !(b.closes_at && new Date(b.closes_at) < new Date())) - (a.kind === 'tasco_do_ano' && !(a.closes_at && new Date(a.closes_at) < new Date())));
   const dinnerOf = id => (dn ?? []).find(x => x.id === id);
   const monthName = iso => new Date(iso + 'T12:00').toLocaleDateString('pt-PT', { month: 'long' });
